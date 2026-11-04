@@ -579,6 +579,47 @@ public final class Encore: EncoreProtocol {
         }
     }
 
+    /// `placement(_:).hasOffers()`: the gates `OfferSheetCoordinator.start()`
+    /// runs before it draws, in the same order and with the same inputs, so
+    /// the offer set it reads is the one the next `show()` reads from the cache.
+    internal func hasOffers(placementLabel: String?, useCase: UseCase) async -> Bool {
+        guard Encore.isSupported else { return false }
+        guard let services else {
+            Logger.error(.integration(.notConfigured), context: .configuration)
+            return false
+        }
+        // A check before the app first became active starts the held warm-up, as show() does.
+        services.foregroundGate.open()
+        let userId = services.user.currentUserId
+        guard !userId.isEmpty else { return false }
+        await services.remoteConfigManager.loadConfig(
+            for: useCase,
+            userId: userId,
+            sdkVersion: Encore.sdkVersion,
+            language: services.user.language
+        )
+        // A nil template is the server's kill switch: show() presents nothing.
+        let layout = services.sduiConfigManager.presentationLayout(for: useCase, strings: SDKStrings.current)
+        guard layout.config != nil else { return false }
+        // Strict unlock narrows the eligible set and skips the cache, as in show().
+        let unlockMode = configuration?.unlock ?? .optimistic
+        do {
+            let fetched = try await services.offers.fetchOffers(
+                userId: userId,
+                attributes: services.user.requestAttributes,
+                variantId: layout.variantId,
+                placementId: placementLabel,
+                maxPostbackTimeMs: unlockMode == .strict ? StrictUnlock.maxPostbackTimeMs : nil,
+                useCase: useCase,
+                cachePlacementId: services.remoteConfigManager.cachePlacement(for: placementLabel)
+            )
+            return !selfReportedCampaigns.excluding(from: fetched, userId: userId).offerList.isEmpty
+        } catch {
+            Logger.debug(.offers, "hasOffers for \(useCase.rawValue) failed: \(error)")
+            return false
+        }
+    }
+
     #if DEBUG
     /// Test seam: observes every warm `prefetchOffers` dispatches, with the
     /// label and use case it was asked to resolve. Fired synchronously so

@@ -57,6 +57,16 @@ public protocol PlacementBuilderProtocol {
     /// must fill the set that variant's presentation will read.
     func prefetch()
 
+    /// Whether `show()` would find offers for this placement now: the iOS
+    /// version, the use case's template and a non-empty offer set, checked as
+    /// `show()` checks them. Draws nothing, tracks no presentation and leaves
+    /// the next `show()` free. The offers it reads stay warm, so a `show()`
+    /// right after opens without another round trip.
+    ///
+    /// Chain `.useCase(...)` before it as before `show()`. The churn use
+    /// case's control cohort is not checked here: `show()` still holds it out.
+    func hasOffers() async -> Bool
+
     func onLoadingStateChange(_ callback: @escaping @Sendable (Bool) -> Void) -> Self
 
     /// Selects the use case this presentation belongs to. Defaults to `.reduceChurn`.
@@ -128,6 +138,9 @@ public extension PlacementBuilderProtocol {
     func prefetch() {
         Encore.shared.prefetchOffers(placementLabel: PlacementLabel.sanitized(id))
     }
+
+    /// Conformers that predate this requirement cannot tell: `show()` decides.
+    func hasOffers() async -> Bool { true }
 
     #if canImport(UIKit)
     /// A conformer that predates this requirement cannot build a controller.
@@ -305,6 +318,10 @@ internal struct PlacementBuilder: PlacementBuilderProtocol {
         // the variant per use case, so a warm that ignored the selection filled
         // a set the presentation could never hit whenever the variants differ.
         Encore.shared.prefetchOffers(placementLabel: label, useCase: selectedUseCase)
+    }
+
+    func hasOffers() async -> Bool {
+        await Encore.shared.hasOffers(placementLabel: label, useCase: selectedUseCase)
     }
 
     // MARK: - Internal

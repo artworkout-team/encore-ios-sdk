@@ -34,7 +34,7 @@ internal struct TriggerDismissals: Sendable {
     private func entries(now: Date) -> [String: Date] {
         let cutoff = now.addingTimeInterval(-Self.retention)
         let stored = stored
-        let live = stored.mapValues { min($0, now) }.filter { $0.value >= cutoff }
+        let live = stored.mapValues { min($0, now) }.filter { !($0.value < cutoff) }
         if stored.values.contains(where: { $0 > now }) { storage.save(live, to: key) }
         return live
     }

@@ -11,7 +11,7 @@ internal enum ClaimReminderSelection {
         claim.availability == .available
             && !claim.advertiserName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !dismissed.contains(claim.transactionId)
-            && claim.claimedAt <= now
+            && !(claim.claimedAt > now)
             && now < deadline(for: claim, window: window)
     }
 
@@ -24,8 +24,8 @@ internal enum ClaimReminderSelection {
             claim.availability == .available
                 && !claim.advertiserName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && !dismissed.contains(claim.transactionId)
-                && claim.claimedAt <= now
-                && now <= claim.claimedAt.addingTimeInterval(longest)
+                && !(claim.claimedAt > now)
+                && !(now > claim.claimedAt.addingTimeInterval(longest))
         }
     }
 

@@ -480,7 +480,7 @@ internal enum DateOfBirth {
 
     /// Whole years at `now`, in UTC; nil for an unreadable date, one in the future, or one over 120 years.
     static func age(of value: String, at now: Date) -> Int? {
-        guard let born = bornAt(value), born <= now else { return nil }
+        guard let born = bornAt(value), !(born > now) else { return nil }
         let b = utc.dateComponents([.year, .month, .day], from: born)
         let n = utc.dateComponents([.year, .month, .day], from: now)
         guard let by = b.year, let bm = b.month, let bd = b.day,

@@ -50,7 +50,7 @@ internal final class ClaimLog {
     func entries(userId: String) -> [ClaimLogEntry] {
         let stored: [ClaimLogEntry] = storage.load(Self.key(userId: userId)) ?? []
         let oldest = now().addingTimeInterval(-Self.retention)
-        return stored.filter { $0.claimedAt >= oldest }.sorted { $0.claimedAt > $1.claimedAt }
+        return stored.filter { !($0.claimedAt < oldest) }.sorted { $0.claimedAt > $1.claimedAt }
     }
 
     /// Records a sheet's claim. A claim already logged keeps its first claim time; verified or
@@ -220,7 +220,7 @@ internal struct MergedClaimSource: ClaimReminderSource {
             let server = await authority.openClaims()
             let listed = Set(server.map(\.transactionId))
             let cutoff = await MainActor.run { now() }.addingTimeInterval(-Self.serverLag)
-            claims = server + logged.filter { !listed.contains($0.transactionId) && $0.claimedAt >= cutoff }
+            claims = server + logged.filter { !listed.contains($0.transactionId) && !($0.claimedAt < cutoff) }
         } else {
             claims = logged
         }
@@ -413,7 +413,7 @@ internal final class ClaimStatusCheck {
     private func persist() {
         guard let storage else { return }
         let oldest = now().addingTimeInterval(-bounds.window)
-        let kept = checkedAt.filter { $0.value >= oldest }.sorted { $0.value > $1.value }.prefix(Self.maxRemembered)
+        let kept = checkedAt.filter { !($0.value < oldest) }.sorted { $0.value > $1.value }.prefix(Self.maxRemembered)
         checkedAt = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
         storage.save(Persisted(checkedAt: checkedAt, pausedUntil: pausedUntil), to: Self.storageKey)
     }

@@ -1,8 +1,5 @@
-// OfferSheetCoordinator.swift
-//
-// Coordinates the offer presentation lifecycle.
-// Bridges async/await to UIKit window presentation.
-// Entry point: present(placementId:) → PresentationResult.
+// Coordinates the offer presentation lifecycle, bridging async/await to UIKit window presentation.
+// Entry point: present(placementId:), which resolves to a PresentationResult.
 
 import UIKit
 import SwiftUI
@@ -104,9 +101,13 @@ internal final class OfferSheetCoordinator {
     /// because that flow returns as soon as the controller exists.
     private var resultHandler: (@MainActor (PresentationResult) -> Void)?
     private var controllerContinuation: CheckedContinuation<UIViewController?, Never>?
+    /// This presentation counts as an open sheet for the scene art cache (`SceneAssetCache.sheetOpened`) until it completes.
+    private var holdsSceneArt = false
     private let callerCancellation = CallerCancellation()
     private let presentationTarget: PresentationTarget
     private let presentationId: String
+    /// The user the sheet opened for; nil until one shows, since only a shown sheet can carry a claim.
+    private var sheetUserId: String?
     internal let placementId: String
     /// Publisher-chosen label for this placement, or nil when the id was
     /// auto-generated. This is the ONLY placement value that goes on the wire —
@@ -116,12 +117,16 @@ internal final class OfferSheetCoordinator {
     /// server-side, and `presentation_id` is the correlation key).
     private let placementLabel: String?
     internal let useCase: UseCase
+    /// `sdk_sdui_variant_fallback` went out for this presentation.
+    private var sceneFallbackReported = false
     /// Publisher copy overrides for this presentation, keyed by template variable.
     private let copyOverrides: [String: String]
     /// Publisher brand colours for this presentation.
     private let appearance: AppearanceConfig?
     /// The app's prize for this presentation (reward for trying).
     private let publisherReward: PublisherReward?
+    /// The moment, placement and trigger this sheet's serve carries.
+    private var serveContext = PlacementContext()
 
     // MARK: - Init
 
@@ -164,27 +169,35 @@ internal final class OfferSheetCoordinator {
         appearance: AppearanceConfig? = nil,
         publisherReward: PublisherReward? = nil,
         presentationId suppliedPresentationId: String? = nil,
-        cancelsWithTask: Bool = false
+        cancelsWithTask: Bool = false,
+        context: PlacementContext = PlacementContext()
     ) async -> PresentationResult {
-        let (result, presentationId) = await presentCore(placementId: placementId, placementLabel: placementLabel, useCase: useCase, copyOverrides: copyOverrides, appearance: appearance, publisherReward: publisherReward, presentationId: suppliedPresentationId, cancelsWithTask: cancelsWithTask)
+        let (result, presentationId, sheetUserId) = await presentCore(placementId: placementId, placementLabel: placementLabel, useCase: useCase, copyOverrides: copyOverrides, appearance: appearance, publisherReward: publisherReward, presentationId: suppliedPresentationId, cancelsWithTask: cancelsWithTask, context: context)
         // Aborted by its caller before it showed: nothing happened, so no placement row and no
         // outcome (an error bucket would count a navigation as a failure).
         guard result != .notPresented(.error(cancelledByCaller)) else { return result }
-        publish(result, placementId: placementId, placementLabel: placementLabel, presentationId: presentationId, useCase: useCase, presentationTarget: .managedWindow)
-        return result
+        return publish(result, sheetUserId: sheetUserId, placementId: placementId, placementLabel: placementLabel, presentationId: presentationId, useCase: useCase, presentationTarget: .managedWindow)
     }
 
     /// Single choke point for BOTH observation channels: every resolution lands
-    /// on `outcomes` AND ships as the terminal analytics record. Outbox
-    /// delivery so the record survives process death offline.
-    private static func publish(
+    /// on `outcomes` AND ships as the terminal analytics record (outbox). Returns what the caller gets.
+    /// A sheet whose owner is no longer the user delivers no claim, as Android's `deliver`.
+    @discardableResult
+    static func publish(
         _ result: PresentationResult,
+        sheetUserId: String?,
         placementId: String,
         placementLabel: String?,
         presentationId: String,
         useCase: UseCase,
         presentationTarget: PresentationTarget
-    ) {
+    ) -> PresentationResult {
+        // Through `identifiedAs`: an anonymous sheet whose user identified mid-sheet is still theirs.
+        let owner = sheetUserId.map(claimOwner(of:))
+        let currentUserId = Encore.shared.services?.user.currentUserId
+        let ownerLeft = owner != nil && owner != currentUserId
+        if ownerLeft { keepVerifiedClaim(result, for: owner, placementLabel: placementLabel, useCase: useCase) }
+        let result = ownerLeft ? result.withoutClaim : result
         enqueueDiagnostic(.placementResolved(
             result: result,
             placementId: placementLabel,
@@ -193,13 +206,25 @@ internal final class OfferSheetCoordinator {
             presentationTarget: presentationTarget.wireValue,
             variantId: sduiConfigManager?.variantId(for: useCase),
             unlockMode: Encore.shared.configuration?.unlock ?? .optimistic,
-            distinctId: EventEnvelope.resolveDistinctId()
+            // The owner's row even after a switch, so the new user's funnel holds no row for the owner's sheet.
+            distinctId: EventEnvelope.resolveDistinctId(owner)
         ))
+        guard !ownerLeft else {
+            Logger.info(.presentation, "User changed while the sheet was open; its claim stays with the user who made it")
+            return result
+        }
         Encore.shared.yieldOutcome(.presentation(placementId: placementId, result: result))
         // Every sheet's claim feeds the claim log, so a GiftsButton slot can turn into the reminder.
-        if case .presented(let outcome) = result, let userId = Encore.shared.services?.user.currentUserId {
-            ClaimLog.shared.record(outcome: outcome.advertiser, useCase: useCase, placement: placementLabel, userId: userId)
+        if case .presented(let outcome) = result, let currentUserId {
+            ClaimLog.shared.record(outcome: outcome.advertiser, useCase: useCase, placement: placementLabel, userId: currentUserId)
         }
+        return result
+    }
+
+    /// An in-sheet verification already cleared the pending claim: noted again for its owner, who gets it on return.
+    private static func keepVerifiedClaim(_ result: PresentationResult, for owner: String?, placementLabel: String?, useCase: UseCase) {
+        guard case .verified(let claim)? = result.advertiser, let transactionId = claim.transactionId else { return }
+        strictUnlockReconciler?.notePending(transactionId: transactionId, placementId: placementLabel, useCase: useCase, ownerUserId: owner)
     }
 
     private static func presentCore(
@@ -210,16 +235,19 @@ internal final class OfferSheetCoordinator {
         appearance: AppearanceConfig?,
         publisherReward: PublisherReward?,
         presentationId: String?,
-        cancelsWithTask: Bool = false
-    ) async -> (PresentationResult, presentationId: String) {
+        cancelsWithTask: Bool = false,
+        context: PlacementContext
+    ) async -> (PresentationResult, presentationId: String, sheetUserId: String?) {
         switch makeAttempt(placementId: placementId, placementLabel: placementLabel, useCase: useCase, copyOverrides: copyOverrides, appearance: appearance, publisherReward: publisherReward, presentationTarget: .managedWindow, presentationId: presentationId) {
         case .resolved(let result, let presentationId):
-            return (result, presentationId)
+            return (result, presentationId, nil)
         case .ready(let coordinator):
             // Ownership-checked: a resumed stale frame must not wipe a
             // successor flow's registration.
             defer { if current?.coordinator === coordinator { current = nil } }
-            return (await coordinator.run(cancelsWithTask: cancelsWithTask), coordinator.presentationId)
+            coordinator.serveContext = context
+            let result = await coordinator.run(cancelsWithTask: cancelsWithTask)
+            return (result, coordinator.presentationId, coordinator.sheetUserId)
         }
     }
 
@@ -267,6 +295,7 @@ internal final class OfferSheetCoordinator {
         copyOverrides: [String: String] = [:],
         appearance: AppearanceConfig? = nil,
         publisherReward: PublisherReward? = nil,
+        context: PlacementContext = PlacementContext(surface: .embedded),
         resume: @escaping @Sendable (PresentationResult) -> Void
     ) async -> UIViewController? {
         switch makeAttempt(
@@ -279,7 +308,7 @@ internal final class OfferSheetCoordinator {
             presentationTarget: .hostController
         ) {
         case .resolved(let result, let presentationId):
-            publish(result, placementId: placementId, placementLabel: placementLabel, presentationId: presentationId, useCase: useCase, presentationTarget: .hostController)
+            publish(result, sheetUserId: nil, placementId: placementId, placementLabel: placementLabel, presentationId: presentationId, useCase: useCase, presentationTarget: .hostController)
             // Delivered on the next turn, as every other outcome is: `resume`
             // never runs before this call has returned, so a host always holds
             // its controller, or its nil, before its callback fires.
@@ -290,12 +319,13 @@ internal final class OfferSheetCoordinator {
             // Unreachable below iOS 17: `Encore.isSupported` is that check, and
             // the gate above resolves on it before ever reaching here.
             guard #available(iOS 17.0, *) else { return nil }
+            coordinator.serveContext = context
             return await coordinator.buildController { result in
-                publish(result, placementId: placementId, placementLabel: placementLabel, presentationId: coordinator.presentationId, useCase: useCase, presentationTarget: .hostController)
+                let delivered = publish(result, sheetUserId: coordinator.sheetUserId, placementId: placementId, placementLabel: placementLabel, presentationId: coordinator.presentationId, useCase: useCase, presentationTarget: .hostController)
                 // Ownership-checked, as in `presentCore`: a stale frame must not
                 // wipe a successor flow's registration.
                 if current?.coordinator === coordinator { current = nil }
-                resume(result)
+                resume(delivered)
             }
         }
     }
@@ -319,6 +349,11 @@ internal final class OfferSheetCoordinator {
         presentationTarget: PresentationTarget,
         presentationId suppliedPresentationId: String? = nil
     ) -> Attempt {
+        // Off: before every gate, so the attempt sends nothing, diagnostics included.
+        guard Encore.shared.isEnabled else {
+            Logger.debug(.presentation, "SDK is off: not presenting")
+            return .resolved(.notPresented(.disabled), presentationId: suppliedPresentationId ?? UUID().uuidString)
+        }
         // A show before the app first became active starts the held warm-up; start() then joins it.
         Encore.shared.services?.foregroundGate.open()
         // Resolved once for every gate event: the variant is a config-level
@@ -456,6 +491,11 @@ internal final class OfferSheetCoordinator {
             complete(.failure(.integration(.notConfigured)))
             return
         }
+        // Unreachable below iOS 17: `makeAttempt` resolves on `Encore.isSupported` first.
+        guard #available(iOS 15.0, *) else {
+            complete(.success(.notPresented(.unsupportedOS)))
+            return
+        }
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -463,14 +503,9 @@ internal final class OfferSheetCoordinator {
             let userId = entitlementsManager.currentUserId
             let useCase = self.useCase
 
-            // The availability ladder, uniform across use cases: join an
-            // in-flight /config under a 2s ceiling, else render the persisted
-            // (variantId, template) pair, else this use case's own floor. A use
-            // case the app is enabled for is already cached, so this returns
-            // straight away. Anything else (serving is ungated, so a publisher
-            // may present a use case with no `app_use_cases` row) is fetched
-            // here once under the same ceiling, and earns an [INTEGRATION] hint
-            // saying how to avoid paying for it again.
+            // The availability ladder: join an in-flight /config under a 2s ceiling, else the persisted
+            // (variant, template) pair, else this use case's floor. A use case the app is not enabled
+            // for is fetched here once under the same ceiling, with an [INTEGRATION] hint.
             await remoteConfigManager?.loadConfig(
                 for: useCase,
                 userId: userId,
@@ -486,20 +521,35 @@ internal final class OfferSheetCoordinator {
             // /offers asks for the same language the strings below were served in.
             let attributes = userManager?.requestAttributes ?? entitlementsManager.userAttributes
             let strings = SDKStrings.current
-            var layout = sduiConfigManager?.presentationLayout(for: useCase, strings: strings)
+            var layout = Self.snapshotLayout(for: useCase, presentationId: presentationId, strings: strings, from: sduiConfigManager)
+            // Amendment 1: a 3D variant this device can't draw (level, parse, memory, motion, GPU, power, heat) draws
+            // its served default from the start, so the offers fetch already asks for the variant that will draw.
+            if var current = layout {
+                let gated = SceneGate.applyPreflight(to: &current)
+                layout = current
+                recordSceneFallback(layout, verdict: gated, useCase: useCase)
+                // The sheet begins: its scenes' art loads and their programs compile beside the offers fetch (never at
+                // /config decode). A variant with no scene, or one swapped for its default above, starts neither.
+                if let root = current.config?.root, root.containsScene {
+                    #if canImport(UIKit) && canImport(SceneKit)
+                    // Not after `complete`: a cancelled flow that reaches here late must not leave a sheet counted open.
+                    if !self.holdsSceneArt, self.resultHandler != nil {
+                        self.holdsSceneArt = true
+                        SceneAssetCache.shared.sheetOpened()
+                    }
+                    #endif
+                    SceneGate.warm(root)
+                }
+            }
+            guard settleNoDefault(&layout) else { return }
             let variantId = layout?.variantId
             Logger.debug(.configuration, "OfferPresentation reading useCase=\(useCase.rawValue), variantId=\(variantId ?? "nil"), hasRemoteConfig=\(config != nil)")
 
             analyticsClient.track(OfferPresentationTriggeredEvent(presentationId: presentationId, variantId: variantId, experimentId: layout?.experimentId, useCase: useCase, placementId: self.placementLabel))
 
-            // KILL SWITCH: the only remaining decline. A layout of nil now
-            // means the server explicitly resolved no template for this use
-            // case on this session, which is a publisher decision. Every
-            // knowledge gap (offline, nothing cached, a stale template-less
-            // blob) renders this use case's own floor instead: integrators wire
-            // show() to explicit UI, where a silent decline is a broken button.
-            // Checked before /offers so a declined presentation never burns
-            // offer inventory either.
+            // KILL SWITCH, the only decline: a nil layout means the server resolved no template, a
+            // publisher decision. Every knowledge gap renders the floor instead, because a silent
+            // decline is a broken button. Checked before /offers, so a decline burns no inventory.
             if layout?.config == nil {
                 Logger.info(.presentation, "Server resolved no \(useCase.rawValue) template, no UI shown")
                 analyticsClient.track(
@@ -524,6 +574,8 @@ internal final class OfferSheetCoordinator {
                     Task { await IAPClient.fetchProductInfo(productId: productId, strings: strings) }
                 }
 
+                var serveContext = self.serveContext
+                serveContext.headlineCopySource = HeadlineCopySource.resolve(useCase: useCase, overrides: self.copyOverrides, uiValues: layout?.uiValues ?? config?.ui.values)
                 let fetched = try await offersManager.fetchOffers(
                     userId: userId,
                     attributes: attributes,
@@ -536,11 +588,17 @@ internal final class OfferSheetCoordinator {
                         prize: self.publisherReward,
                         isIdentified: userManager?.isIdentified ?? false,
                         policy: Encore.shared.publisherRewardPolicy
-                    )
+                    ),
+                    purpose: OfferSearchPurpose.show,
+                    context: serveContext
                 )
-                // Offers this user already said they finished: hidden here even when the
+                // A reused list (the launch search's, while fresh) links this show to that serve (decision f).
+                let prefetchRequestId = fetched.reusedServe ? fetched.requestId : nil
+                // Offers the server already refused as completed: hidden here even when the
                 // list came from the cache or predates the server's own exclusion.
-                let response = Encore.shared.selfReportedCampaigns.excluding(from: fetched, userId: userId)
+                let response = Encore.shared.completedCampaigns.excluding(from: fetched, userId: userId)
+                PresentationRequestIds.register(response.requestId, for: presentationId)
+                ServeTimings.responseArrived(for: presentationId)
                 guard !response.offerList.isEmpty else {
                     analyticsClient.track(
                         OfferPresentationFailedEvent(reason: NotPresentedReason.noOffers, presentationId: presentationId, variantId: variantId, experimentId: layout?.experimentId, useCase: useCase, placementId: self.placementLabel)
@@ -549,44 +607,79 @@ internal final class OfferSheetCoordinator {
                     return
                 }
 
-                analyticsClient.track(
-                    OfferPresentationSuccessEvent(
-                        presentationId: presentationId,
-                        offerCount: "\(response.offerCount)",
-                        variantId: variantId,
-                        experimentId: layout?.experimentId,
-                        useCase: useCase,
-                        placementId: self.placementLabel
+                // What the success event reports for a show with no scene swap: the variant and look as served,
+                // before any IAP floor (unchanged from before scenes).
+                let servedVariantId = variantId
+                let servedValues = layout?.uiValues ?? config?.ui.values
+                // `t_ms` 0 and the success event. A layout with no scene marks here, before the StoreKit lookup, as
+                // before scenes; a scene layout marks after its before-mount gate, which may swap the variant it names.
+                let showMark = Self.showMark(for: layout)
+                let reportShown = { (shownVariantId: String?, shownValues: UIValues?) in
+                    PresentationClock.markShown(self.presentationId)
+                    analyticsClient.track(
+                        OfferPresentationSuccessEvent(
+                            presentationId: self.presentationId,
+                            offerCount: "\(response.offerCount)",
+                            variantId: shownVariantId,
+                            experimentId: layout?.experimentId,
+                            useCase: useCase,
+                            placementId: self.placementLabel,
+                            display: DisplayContext.current(appearance: OfferContext.appearanceMode(for: shownValues).userInterfaceStyle),
+                            show: OfferPresentationSuccessEvent.ShowContext(
+                                prefetchRequestId: prefetchRequestId, headlineCopySource: serveContext.headlineCopySource,
+                                moment: serveContext.moment
+                            )
+                        )
                     )
-                )
+                }
+                if showMark == .beforeProductLookup { reportShown(servedVariantId, servedValues) }
 
                 // IAP is paywall-only. Reward is claim-only — no product
                 // fetch, no IAP-First branch, no entitlement written on claim —
                 // so a surface that thanks the user never touches StoreKit.
                 var iapProductId: String?
                 var iapContext: IAPContext = .empty
-
+                var productFound = false
                 if useCase.allowsIAP {
                     iapProductId = resolvedIAPProductId
-
                     // Join the lookup kicked off alongside the offers fetch.
-                    if let iapProductId {
-                        if let productInfo = await productInfoTask?.value {
-                            iapContext = IAPContext(from: productInfo)
-                            Logger.debug(.iap, "Fetched subscription: \(productInfo.displayPrice)\(productInfo.subscriptionPeriod ?? "")")
-                        } else if layout?.config.map(SDUIConfigurationManager.templateReferencesIAP) == true {
-                            Logger.warn(.iap, "Config requires IAP but product '\(iapProductId)' not found - using fallback config")
-                            fallBackToFloor(&layout, strings: strings, reason: "Invalid IAP product: \(iapProductId)")
-                        }
-                    } else if layout?.config.map(SDUIConfigurationManager.templateReferencesIAP) == true {
-                        Logger.warn(.iap, "Config requires IAP but no iapProductId configured - using fallback config")
-                        fallBackToFloor(&layout, strings: strings, reason: "No iapProductId configured")
+                    if iapProductId != nil, let productInfo = await productInfoTask?.value {
+                        iapContext = IAPContext(from: productInfo)
+                        productFound = true
+                        Logger.debug(.iap, "Fetched subscription: \(productInfo.displayPrice)\(productInfo.subscriptionPeriod ?? "")")
                     }
                 }
+                // A template that needs IAP with no product takes the floor. Run again after a scene swap: the
+                // default may need IAP where the 3D variant did not.
+                let floorIfIAPMissing = { (layout: inout PresentationLayout?) in
+                    guard useCase.allowsIAP, !productFound,
+                          layout?.config.map(SDUIConfigurationManager.templateReferencesIAP) == true else { return }
+                    if let iapProductId {
+                        Logger.warn(.iap, "Config requires IAP but product '\(iapProductId)' not found - using fallback config")
+                        self.fallBackToFloor(&layout, strings: strings, reason: "Invalid IAP product: \(iapProductId)")
+                    } else {
+                        Logger.warn(.iap, "Config requires IAP but no iapProductId configured - using fallback config")
+                        self.fallBackToFloor(&layout, strings: strings, reason: "No iapProductId configured")
+                    }
+                }
+                floorIfIAPMissing(&layout)
+
+                // Before mount and before the IAP-first decision: the node budget at this offer count and the scenes'
+                // art (up to 3 s). A floor or a plain variant has no scene, so nothing runs or records for it.
+                let swapped = await gateBeforeMount(&layout, offerCount: response.offerCount)
+                // An abort during the wait already resolved the flow.
+                guard !Task.isCancelled else { return }
+                guard settleNoDefault(&layout) else { return }
+                if swapped { floorIfIAPMissing(&layout) }
+
+                if showMark == .afterSceneGate {
+                    reportShown(swapped ? layout?.variantId : servedVariantId, swapped ? layout?.uiValues : servedValues)
+                }
+                let iapFirst = useCase.allowsIAP && layout?.config?.triggerIAPFirst == true
 
                 // Create offer context combining remote config and IAP data
                 let offerContext = OfferContext(
-                    uiValues: config?.ui.values,
+                    uiValues: layout?.uiValues ?? config?.ui.values,
                     entitlements: config?.entitlements,
                     iap: iapContext,
                     useCase: useCase,
@@ -598,7 +691,7 @@ internal final class OfferSheetCoordinator {
                 )
 
                 // Check for IAP-First flow
-                if useCase.allowsIAP, layout?.config?.triggerIAPFirst == true {
+                if iapFirst {
                     guard let iapProductIdForPurchase = iapProductId else {
                         Logger.warn(.iap, "triggerIAPFirst is true but no iapProductId configured")
                         fallBackToFloor(&layout, strings: strings, reason: "No iapProductId for triggerIAPFirst")
@@ -680,6 +773,10 @@ internal final class OfferSheetCoordinator {
             return complete(.success(.notPresented(.error(Self.cancelledByCaller))))
         }
         Logger.info(.presentation, "Presenting offer sheet with \(response.offerCount) offers")
+        reportSceneFallbackIfDrawn(layout, useCase: useCase)
+        sheetUserId = userId
+        // The skin rewrites this presentation's layout only; the layout's variant and analytics stay as taken.
+        let layout = SheetSkinPresentation.skinned(layout, for: offerContext)
 
         // Resolved once for the life of this presentation, so a remote refresh
         // cannot switch the mode under mounted content.
@@ -702,6 +799,7 @@ internal final class OfferSheetCoordinator {
             placementLabel: placementLabel,
             offerContext: offerContext,
             layout: layout,
+            hasOverlayWindow: presentationTarget == .managedWindow,
             initialStateOverride: initialStateOverride,
             initiallyPurchased: initiallyPurchased,
             presentationHost: presentationHost,
@@ -730,6 +828,8 @@ internal final class OfferSheetCoordinator {
             }
 
         case .hostController:
+            // A presented trigger look gives way to the sheet here too.
+            PresentationWindow.containerYieldsToSheet()
             let controller = OfferSheetViewController(rootView: containerView)
             if let background = offerContext.appearance?.backgroundColor.flatMap(AppearanceHex.parse) {
                 controller.backgroundColor = UIColor(background.color)
@@ -792,6 +892,14 @@ internal final class OfferSheetCoordinator {
         // also handles the edge case where start() fails before setting current.
         guard let resultHandler else { return }
         self.resultHandler = nil
+        // The art this presentation loaded stays for the next sheet (only a 3D variant loads any), trimmed to the
+        // idle cap once no sheet is up; a memory warning empties it (`SceneMemoryWarning`).
+        #if canImport(UIKit) && canImport(SceneKit)
+        if holdsSceneArt {
+            holdsSceneArt = false
+            SceneAssetCache.shared.sheetClosed()
+        }
+        #endif
 
         // A flow that never reached a controller still has a caller awaiting one.
         let pendingController = controllerContinuation
@@ -859,6 +967,11 @@ internal final class OfferSheetCoordinator {
     /// proves show() ran before configure(). Both queues are the same
     /// directory — the next configure() drains it.
     private static func enqueueDiagnostic(_ job: OutboxJob) {
+        // Off: a presentation's records (the resolved result included) are dropped, not queued.
+        guard SDKSwitch.isOn else { return }
+        #if DEBUG
+        _diagnosticObserver?(job)
+        #endif
         guard let outbox = Encore.shared.services?.outbox else {
             UnconfiguredOutbox.enqueue(job)
             return
@@ -892,6 +1005,26 @@ internal final class OfferSheetCoordinator {
     /// Overrides the `.presenting` liveness check — a real test-env UIWindow
     /// has `windowScene == nil`, so the structural check can't pass there.
     static var _livenessOverride: Bool?
+
+    /// Sees each diagnostic job as it is enqueued.
+    static var _diagnosticObserver: ((OutboxJob) -> Void)?
+
+    /// Ends the active presentation with `result`, as its sheet would.
+    static func _completeCurrent(with result: PresentationResult) {
+        current?.coordinator.complete(.success(result))
+    }
+
+    /// Settles a no-default scene fallback as a coordinator for `useCase` would; false when it ended the show.
+    static func _settleNoDefault(_ layout: PresentationLayout?, useCase: UseCase) -> Bool {
+        var layout = layout
+        return OfferSheetCoordinator(placementId: "test_placement", useCase: useCase).settleNoDefault(&layout)
+    }
+
+    /// Records a scene fallback as the coordinator of `presentationId` would.
+    static func _recordSceneFallback(_ layout: PresentationLayout?, verdict: SceneGate.Verdict?, presentationId: String) {
+        OfferSheetCoordinator(placementId: "test_placement", presentationId: presentationId)
+            .recordSceneFallback(layout, verdict: verdict, useCase: .reduceChurn)
+    }
 
     /// Force the coordinator into an active (non-idle) state for gate testing.
     static func _forcePresenting() {
@@ -942,6 +1075,100 @@ internal final class OfferSheetCoordinator {
     static func _forceReset() {
         current = nil
         _livenessOverride = nil
+        _diagnosticObserver = nil
     }
     #endif
+}
+
+// MARK: - Layout Snapshot
+
+extension OfferSheetCoordinator {
+
+    /// Takes the one layout a presentation renders and reports, and records its variant: the envelope
+    /// audit judges every later event of `presentationId` against it, never the live config.
+    static func snapshotLayout(
+        for useCase: UseCase,
+        presentationId: String,
+        strings: SDKStrings,
+        from manager: SDUIConfigurationManager?
+    ) -> PresentationLayout? {
+        let layout = manager?.presentationLayout(for: useCase, strings: strings)
+        AnalyticsEnvelopeAudit.registerHeldVariant(layout?.variantId, for: presentationId)
+        return layout
+    }
+
+    /// Records a scene fallback once decided (server, or here before the offers fetch): every later event of this
+    /// presentation carries it, and the envelope audit holds the drawn variant. The event waits for the sheet to draw.
+    func recordSceneFallback(_ layout: PresentationLayout?, verdict: SceneGate.Verdict?, useCase: UseCase) {
+        guard let layout, let record = layout.sceneFallback,
+              PresentationSceneFallbacks.record(for: presentationId) != record else { return }
+        PresentationSceneFallbacks.register(record, for: presentationId)
+        AnalyticsEnvelopeAudit.registerHeldVariant(layout.variantId, for: presentationId)
+        // With no default nothing may draw, so this one reports as decided, naming no variant (it has none).
+        if record.reason == "no_fallback_variant", record.stage != "server", !sceneFallbackReported {
+            sceneFallbackReported = true
+            analyticsClient?.track(SDUIVariantFallbackEvent(
+                intendedVariantId: record.intendedVariantId, variantId: nil, experimentId: layout.experimentId,
+                sceneFallbackReason: record.reason, stage: record.stage, sceneId: verdict?.sceneId,
+                sceneLevel: verdict?.sceneLevel, loadMs: verdict?.loadMs, presentationId: presentationId,
+                useCase: useCase.rawValue, placementId: placementLabel))
+        }
+    }
+
+    /// A 3D variant that can't play here and has no default: the paywall draws its embedded floor (this show only,
+    /// never the sticky forced floor) and any other use case draws nothing. Nothing drawn is a variant, so none is
+    /// named. False when the presentation ended here.
+    func settleNoDefault(_ layout: inout PresentationLayout?) -> Bool {
+        guard layout?.sceneFallback?.reason == "no_fallback_variant", layout?.config == nil else { return true }
+        if useCase.allowsIAP, let floor = sduiConfigManager?.floor(for: useCase) {
+            layout?.renderFloor(floor)
+            return true
+        }
+        Logger.info(.presentation, "'\(useCase.rawValue)' has no default to draw for its scene, not presenting")
+        analyticsClient?.track(OfferPresentationFailedEvent(
+            reason: NotPresentedReason.useCaseUnavailable, presentationId: presentationId, variantId: nil,
+            experimentId: layout?.experimentId, useCase: useCase, placementId: placementLabel))
+        complete(.success(.notPresented(.useCaseUnavailable)))
+        return false
+    }
+
+    /// The before-mount gate (node budget, art within 3 s), recorded the same way. True when it swapped.
+    /// When a presentation counts as shown, relative to the StoreKit product lookup and the scene gate.
+    enum ShowMark: Equatable {
+        /// Right after the offers arrive, as before scenes: a 2D sheet's `t_ms` and success timing don't wait on StoreKit.
+        case beforeProductLookup
+        /// After the before-mount gate, which may swap a 3D variant for its default.
+        case afterSceneGate
+    }
+
+    static func showMark(for layout: PresentationLayout?) -> ShowMark {
+        layout?.config?.root.containsScene == true ? .afterSceneGate : .beforeProductLookup
+    }
+
+    func gateBeforeMount(_ layout: inout PresentationLayout?, offerCount: Int) async -> Bool {
+        guard var current = layout else { return false }
+        let verdict = await SceneGate.applyBeforeMount(to: &current, offerCount: offerCount, presentation: presentationId)
+        layout = current
+        recordSceneFallback(layout, verdict: verdict, useCase: useCase)
+        return verdict != nil
+    }
+
+    /// `sdk_sdui_variant_fallback`, once, as the sheet that drew the fallback is presented.
+    func reportSceneFallbackIfDrawn(_ layout: PresentationLayout?, useCase: UseCase) {
+        // A server-sent default only stamps: the event is the device's switch, and its schema refuses `server`.
+        guard let layout, let record = layout.sceneFallback, record.stage != "server", !sceneFallbackReported else { return }
+        sceneFallbackReported = true
+        analyticsClient?.track(SDUIVariantFallbackEvent(
+            intendedVariantId: record.intendedVariantId, variantId: layout.variantId, experimentId: layout.experimentId,
+            sceneFallbackReason: record.reason, stage: record.stage, sceneId: layout.sceneFallbackSceneId,
+            sceneLevel: layout.sceneFallbackSceneLevel, loadMs: layout.sceneFallbackLoadMs, presentationId: presentationId,
+            useCase: useCase.rawValue, placementId: placementLabel))
+        // The play the device declined is a session too; one without a known scene id or level can't be a row.
+        guard record.stage == "presentation", let sceneId = layout.sceneFallbackSceneId,
+              let level = layout.sceneFallbackSceneLevel, level > 0 else { return }
+        analyticsClient?.track(SceneSessionEvent(
+            .declined(sceneId: sceneId, sceneLevel: level, reason: record.reason, loadMs: layout.sceneFallbackLoadMs),
+            presentationId: presentationId, variantId: layout.variantId, experimentId: layout.experimentId,
+            useCase: useCase.rawValue, placementId: placementLabel))
+    }
 }

@@ -1,11 +1,16 @@
-// Campaigns this device's user said "Yes, I finished" to. Hides them from the
-// list at once, before the server's own exclusion reaches a fresh search. Only a
-// cache: it never grants anything, and the server stays the record.
+// Campaigns the server refused a claim on as already completed (409). Hides them
+// before the server's own exclusion reaches a cached list. A Yes never writes here.
 
 import Foundation
 
-final class SelfReportedCampaigns: @unchecked Sendable {
-    static let storeKey = "com.encore.selfReportedCampaigns"
+final class CompletedCampaigns: @unchecked Sendable {
+    static let storeKey = "com.encore.completedCampaigns"
+    /// The 2.4 list, which a Yes wrote too. Its entries cannot be told apart, so `configure` removes it.
+    static let legacyStoreKey = "com.encore.selfReportedCampaigns"
+
+    static func removeLegacyList(from defaults: UserDefaults = StorageLocation.current.defaults) {
+        defaults.removeObject(forKey: legacyStoreKey)
+    }
 
     private let store: RawDataStore
     private let lock = NSLock()
@@ -41,7 +46,7 @@ final class SelfReportedCampaigns: @unchecked Sendable {
         }
     }
 
-    /// `response` without the campaigns `userId` already reported.
+    /// `response` without the campaigns `userId` already completed.
     func excluding(from response: OfferResponse, userId: String) -> OfferResponse {
         let done = Set(withSet { $0[userId] ?? [] })
         guard !done.isEmpty else { return response }
@@ -65,7 +70,7 @@ final class SelfReportedCampaigns: @unchecked Sendable {
         do {
             try store.setRawData(try JSONEncoder().encode(all), forKey: Self.storeKey)
         } catch {
-            Logger.warn(.offers, "Failed to save self-reported campaigns; kept for this session only: \(error)")
+            Logger.warn(.offers, "Failed to save completed campaigns; kept for this session only: \(error)")
         }
     }
 

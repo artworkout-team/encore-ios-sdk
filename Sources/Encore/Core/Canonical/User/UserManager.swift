@@ -17,19 +17,22 @@ import UIKit
 internal final class UserManager {
     
     private let repository: UserRepository
+    private let transactionLinking: Bool
     private let appTransaction: AppTransactionReading
     private let runsOnSimulator: Bool
     private let syntheticId: @MainActor () -> String
-    
+
     // MARK: - Init
-    
+
     init(
         repository: UserRepository,
+        transactionLinking: Bool = true,
         appTransaction: AppTransactionReading = StoreKitAppTransactionReader(),
         runsOnSimulator: Bool = UserManager.runsOnSimulator,
         syntheticId: @escaping @MainActor () -> String = { UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString }
     ) {
         self.repository = repository
+        self.transactionLinking = transactionLinking
         self.appTransaction = appTransaction
         self.runsOnSimulator = runsOnSimulator
         self.syntheticId = syntheticId
@@ -44,11 +47,17 @@ internal final class UserManager {
     }
     
     /// Persistent person-level identifier. On iOS, backed by Apple's appTransactionID.
-    /// Cross-device, cross-session, survives reinstalls. Nil on iOS <16 or if unresolved.
+    /// Cross-device, cross-session, survives reinstalls. Nil on iOS <16, if unresolved,
+    /// or always when `transactionLinking` is off (the gate does not rely on the storage clear).
     var appAccountId: String? {
-        repository.getAppAccountId()
+        transactionLinking ? repository.getAppAccountId() : nil
     }
-    
+
+    /// The key NCL cohorts hash: the app account id, or the user id only when linking is off.
+    var personKey: String? {
+        transactionLinking ? appAccountId : currentUserId
+    }
+
     /// Directly set appAccountId. Exposed for `@testable` test injection.
     func setAppAccountId(_ id: String) {
         repository.setAppAccountId(id)
@@ -64,12 +73,15 @@ internal final class UserManager {
         #endif
     }
 
-    /// Post-init async setup: resolves appAccountId once, never prompting. A Simulator never asks
-    /// StoreKit (a DEBUG build takes the synthetic id). A device reads only `AppTransaction.shared`,
-    /// which throws rather than prompts when the user is not signed in; never `refresh()`, which
-    /// prompts. Returns the read in flight, if any (for tests).
+    /// Resolves appAccountId once, never prompting: a Simulator never asks StoreKit (DEBUG takes the
+    /// synthetic id) and a device reads only `AppTransaction.shared` (see `StoreKitAppTransactionReader`).
+    /// Linking off only removes an id an older build stored. Returns the read in flight (for tests).
     @discardableResult
     func configure() -> Task<Void, Never>? {
+        guard transactionLinking else {
+            repository.setAppAccountId(nil)
+            return nil
+        }
         guard appAccountId == nil else {
             Logger.debug(.user, "appAccountId already resolved")
             return nil
@@ -118,12 +130,22 @@ internal final class UserManager {
     
     // MARK: - Identity Operations
     
+    /// Whether `identify(userId)` is another signed-in user taking over: switched, never aliased.
+    func replacesIdentifiedUser(with userId: String) -> Bool {
+        isIdentified && userId != currentUserId
+    }
+
     /// Identify user. Returns whether anything changed (userId or attributes).
     /// A language in `attributes` is dropped: the facade forwards it to `setLanguage`.
     @discardableResult
     func identify(userId: String, attributes: UserAttributes? = nil) -> Bool {
         let attributes = attributes?.withLanguage(nil)
         let previousUserId = currentUserId
+        if replacesIdentifiedUser(with: userId) {
+            Logger.debug(.user, "Signed-in user changed '\(previousUserId)' → '\(userId)': switching, no alias")
+            repository.switchUser(to: userId, attributes: attributes)
+            return true
+        }
         let userIdChanged = previousUserId != userId
         let effectiveAttributes = attributes.map { userAttributes.merged(with: $0) } ?? userAttributes
         let attributesChanged = userAttributes != effectiveAttributes

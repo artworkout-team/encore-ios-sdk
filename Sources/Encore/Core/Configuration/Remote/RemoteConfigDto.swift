@@ -41,8 +41,15 @@ extension DTO {
             /// Always present, even when `template` is null: the copy is
             /// resolved from `app_use_cases` regardless.
             let values: UIValues
+            /// Amendment 1, as on `ui`: the 3D variant this default stands in for, and why; or, beside a 3D variant,
+            /// the default to draw instead. Malformed reads as absent.
+            let intendedVariantId: String?
+            let fallbackReason: String?
+            let fallback: UIConfig.fallbackPayload?
 
-            private enum CodingKeys: String, CodingKey { case variantId, experimentId, variantName, template, values }
+            private enum CodingKeys: String, CodingKey {
+                case variantId, experimentId, variantName, template, values, intendedVariantId, fallbackReason, fallback
+            }
 
             init(from decoder: Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -52,6 +59,9 @@ extension DTO {
                 variantName = try container.decodeIfPresent(String.self, forKey: .variantName)
                 template = try container.decodeIfPresent(UITemplate.self, forKey: .template)
                 values = try ServedStringsSanitizer.decode(UIValues.self, from: container, forKey: .values, valuesPath: [])
+                intendedVariantId = try? container.decodeIfPresent(String.self, forKey: .intendedVariantId)
+                fallbackReason = try? container.decodeIfPresent(String.self, forKey: .fallbackReason)
+                fallback = try? container.decodeIfPresent(UIConfig.fallbackPayload.self, forKey: .fallback)
             }
         }
 
@@ -85,6 +95,8 @@ extension DTO {
             let locale: String?
             /// Labels with a placement rule or pin. Absent on an older server.
             let ruledPlacements: [String]?
+            /// The 2.7.x serve switches and handle TTL; defaults when absent or malformed.
+            let serveSwitches: ServeSwitches
 
             private enum CodingKeys: String, CodingKey {
                 case ui, entitlements, experiments, useCases, locale, ruledPlacements
@@ -111,6 +123,7 @@ extension DTO {
                     Logger.debug("🔍 [RemoteConfig] Ignoring malformed ruledPlacements: \(error)")
                     ruledPlacements = nil
                 }
+                serveSwitches = (try? ServeSwitches(from: decoder)) ?? ServeSwitches()
             }
         }
         

@@ -32,6 +32,9 @@ internal final class ErrorsClient {
     #if DEBUG
     /// The user id error reports carry, read-only for tests.
     var userIdForTesting: String? { userId.value }
+
+    /// Sees each report synchronously, with its details as the providers get them. Tests only.
+    nonisolated(unsafe) static var reportObserverForTesting: ((ErrorContext, ErrorReportDetails?) -> Void)?
     #endif
 
     /// Set the current user ID. Called from Encore.identify() and Encore.reset().
@@ -41,19 +44,22 @@ internal final class ErrorsClient {
     
     // MARK: - Reporting
     
-    /// Report an error to all configured providers.
-    /// Returns the error for fluent usage in catch blocks.
-    ///
-    /// Fire-and-forget: dispatches to background thread to avoid blocking main thread.
+    /// Reports to every provider off the calling thread, and returns the error for use in a catch block.
     @discardableResult
-    func report(_ error: EncoreError, context: ErrorContext, location: String? = nil) -> EncoreError {
+    func report(_ error: EncoreError, context: ErrorContext, location: String? = nil, details: ErrorReportDetails? = nil) -> EncoreError {
         let underlying = error.underlying
+        // Captured here, with the user id, so a later `setWrapper` cannot change a report already made.
+        let details = (details ?? ErrorReportDetails()).withWrapperIdentity()
+        #if DEBUG
+        Self.reportObserverForTesting?(context, details)
+        #endif
+        guard SDKSwitch.isOn else { return error }
         let sdkVersion = self.sdkVersion
         let userId = self.userId.value  // Atomic capture
         
         for provider in providers {
             Task.detached(priority: .utility) {
-                provider.report(error, underlying: underlying, context: context, location: location, sdkVersion: sdkVersion, userId: userId)
+                provider.report(error, underlying: underlying, context: context, location: location, sdkVersion: sdkVersion, userId: userId, details: details)
             }
         }
         return error

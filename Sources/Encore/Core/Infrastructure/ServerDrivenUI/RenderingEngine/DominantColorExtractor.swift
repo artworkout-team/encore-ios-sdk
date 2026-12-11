@@ -10,6 +10,7 @@
 //  fetch lands, then re-read.
 //
 
+import Combine
 import SwiftUI
 
 #if canImport(UIKit)
@@ -26,6 +27,9 @@ import UIKit
 /// thread so SwiftUI observers update.
 @MainActor
 final class DominantColorStore: ObservableObject {
+    /// Declared, so the default getter never reflects over this class's fields.
+    nonisolated(unsafe) let objectWillChange = ObservableObjectPublisher()
+
     static let shared = DominantColorStore()
 
     /// Neutral fallback returned before extraction completes (or when an image
@@ -34,7 +38,7 @@ final class DominantColorStore: ObservableObject {
     nonisolated static let fallbackHex = "FF8E8E93"
 
     /// urlString -> ARGB hex (8-digit, matching `Color(hex:)` semantics).
-    @Published private(set) var colors: [String: String] = [:]
+    @DirectPublished private(set) var colors: [String: String] = [:]
 
     /// URLs with an extraction in flight, to dedupe concurrent requests.
     private var inFlight: Set<String> = []

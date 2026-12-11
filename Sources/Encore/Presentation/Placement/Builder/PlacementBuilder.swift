@@ -10,7 +10,7 @@ import UIKit
 // MARK: - Public Protocol
 
 /// Fluent builder for presenting Encore offers.
-/// Create via `Encore.placement(_:)` and call `show()` to present.
+/// Create via `Encore.placement(_:)`, chain `.moment(_:)`, and call `show()` to present.
 /// Main-actor isolated, like the ``Encore`` facade — build and show from UI code.
 @MainActor
 public protocol PlacementBuilderProtocol {
@@ -57,14 +57,8 @@ public protocol PlacementBuilderProtocol {
     /// must fill the set that variant's presentation will read.
     func prefetch()
 
-    /// Whether `show()` would find offers for this placement now: the iOS
-    /// version, the use case's template and a non-empty offer set, checked as
-    /// `show()` checks them. Draws nothing, tracks no presentation and leaves
-    /// the next `show()` free. The offers it reads stay warm, so a `show()`
-    /// right after opens without another round trip.
-    ///
-    /// Chain `.useCase(...)` before it as before `show()`. The churn use
-    /// case's control cohort is not checked here: `show()` still holds it out.
+    /// Whether `show()` would find reward offers for this user now: one answer, as you decide. Any failure
+    /// and the ``UseCase/reduceChurn`` default answer false. For a button that stays on screen, use ``EncoreClaim``.
     func hasOffers() async -> Bool
 
     func onLoadingStateChange(_ callback: @escaping @Sendable (Bool) -> Void) -> Self
@@ -72,7 +66,7 @@ public protocol PlacementBuilderProtocol {
     /// Selects the use case this presentation belongs to. Defaults to `.reduceChurn`.
     ///
     /// ```swift
-    /// Encore.shared.placement("streak_complete").useCase(.rewardUsers).show()
+    /// Encore.placement("streak_complete").moment(.streak(3)).useCase(.rewardUsers).show()
     /// ```
     func useCase(_ useCase: UseCase) -> Self
 
@@ -105,6 +99,9 @@ public protocol PlacementBuilderProtocol {
     /// Last call wins; unset fields keep the sheet's defaults.
     func appearance(_ config: AppearanceConfig) -> Self
 
+    /// Why your app shows Encore now, such as `.streak(3)`. Last call wins.
+    func moment(_ moment: Moment) -> Self
+
     /// Describes the prize your app pays for trying an offer. When the served variant
     /// asks "Did you finish?", the user says yes and Encore's server grants it, the
     /// result's `claim?.userConfirmedCompletion` is true: grant it then. Identified users only.
@@ -114,6 +111,19 @@ public protocol PlacementBuilderProtocol {
 }
 
 public extension PlacementBuilderProtocol {
+    /// Conformers that predate this send no moment.
+    func moment(_ moment: Moment) -> Self { self }
+
+    /// Where this placement sits in your app. Optional; other conformers send no location.
+    func location(_ location: PlacementLocation) -> Self {
+        ((self as? PlacementBuilder)?.located(location) as? Self) ?? self
+    }
+
+    /// Your own launcher that opened the sheet: `.embedded` or `.standalone`. Optional.
+    func trigger(_ style: TriggerStyle) -> Self {
+        ((self as? PlacementBuilder)?.triggered(style) as? Self) ?? self
+    }
+
     /// Conformers that predate this requirement ignore appearance.
     func appearance(_ config: AppearanceConfig) -> Self { self }
 
@@ -139,8 +149,8 @@ public extension PlacementBuilderProtocol {
         Encore.shared.prefetchOffers(placementLabel: PlacementLabel.sanitized(id))
     }
 
-    /// Conformers that predate this requirement cannot tell: `show()` decides.
-    func hasOffers() async -> Bool { true }
+    /// Conformers that predate this requirement answer false: an unknown is no.
+    func hasOffers() async -> Bool { false }
 
     #if canImport(UIKit)
     /// A conformer that predates this requirement cannot build a controller.
@@ -188,11 +198,18 @@ internal struct PlacementBuilder: PlacementBuilderProtocol {
     /// Readable for tests; set only through `publisherReward(_:)`.
     internal private(set) var resolvedPublisherReward: PublisherReward?
 
+    /// Readable for tests; set through `moment(_:)`, `location(_:)`, `trigger(_:)` and `component(_:tapped:)`.
+    internal private(set) var serveContext = PlacementContext()
+
     private var onLoadingStateChangeCallback: (@Sendable (Bool) -> Void)?
     /// Set by a trigger that opens this sheet and attributes its tap to it.
     internal private(set) var suppliedPresentationId: String?
     /// Cancelling the calling task while the sheet still loads aborts it. Triggers' auto pops only.
     internal private(set) var cancelsWithTask = false
+    /// The gate behind ``hasOffers()``; tests replace it.
+    internal var sheet: TriggerSheet = .live
+    /// Who a ``hasOffers()`` check is for; tests replace it.
+    internal var checkedFor: @MainActor () -> PlacementCheckState? = PlacementCheckState.live
 
     internal init(id: String, label: String? = nil) {
         self.id = id
@@ -215,7 +232,8 @@ internal struct PlacementBuilder: PlacementBuilderProtocol {
             appearance: appearanceOverride,
             publisherReward: resolvedPublisherReward,
             presentationId: suppliedPresentationId,
-            cancelsWithTask: cancelsWithTask
+            cancelsWithTask: cancelsWithTask,
+            context: serveContext
         )
         Logger.info(.presentation, "show(\(id)) → \(result) | advertiser=\(String(describing: result.advertiser)) publisher=\(String(describing: result.publisher))")
         return result
@@ -234,6 +252,7 @@ internal struct PlacementBuilder: PlacementBuilderProtocol {
             copyOverrides: copyOverrides,
             appearance: appearanceOverride,
             publisherReward: resolvedPublisherReward,
+            context: hostContext,
             resume: resume
         )
         Logger.info(.presentation, "makeViewController(\(id)) → \(controller == nil ? "not built" : "ready")")
@@ -301,6 +320,39 @@ internal struct PlacementBuilder: PlacementBuilderProtocol {
         return copy
     }
 
+    func moment(_ moment: Moment) -> PlacementBuilder {
+        var copy = self
+        copy.serveContext.moment = moment
+        return copy
+    }
+
+    func located(_ location: PlacementLocation) -> PlacementBuilder {
+        var copy = self
+        copy.serveContext.location = location
+        return copy
+    }
+
+    func triggered(_ style: TriggerStyle) -> PlacementBuilder {
+        var copy = self
+        copy.serveContext.trigger = style
+        return copy
+    }
+
+    /// The Encore component that opens this sheet, and whether a user tap opened it. Internal: components only.
+    func component(_ component: EncoreComponent, tapped: Bool) -> PlacementBuilder {
+        var copy = self
+        copy.serveContext.component = component
+        copy.serveContext.tapped = tapped
+        return copy
+    }
+
+    /// The context with the surface a host-placed controller has.
+    private var hostContext: PlacementContext {
+        var context = serveContext
+        context.surface = .embedded
+        return context
+    }
+
     func publisherReward(_ reward: PublisherReward) -> PlacementBuilder {
         var copy = self
         copy.resolvedPublisherReward = reward
@@ -317,11 +369,22 @@ internal struct PlacementBuilder: PlacementBuilderProtocol {
         // The builder's resolved use case travels with the warm: show() resolves
         // the variant per use case, so a warm that ignored the selection filled
         // a set the presentation could never hit whenever the variants differ.
-        Encore.shared.prefetchOffers(placementLabel: label, useCase: selectedUseCase)
+        var context = serveContext
+        // The builder's own headline wins on the sheet, so the warm reports it (g); otherwise /config decides.
+        if copyOverrides[selectedUseCase.headlineVariable] != nil { context.headlineCopySource = HeadlineCopySource.sdkOverride }
+        Encore.shared.prefetchOffers(placementLabel: label, useCase: selectedUseCase, context: context)
     }
 
     func hasOffers() async -> Bool {
-        await Encore.shared.hasOffers(placementLabel: label, useCase: selectedUseCase)
+        // The offers check the reward triggers run. Churn has gates it never sees (the NCL control cohort).
+        // Off: false with no request.
+        guard selectedUseCase != .reduceChurn, Encore.shared.isEnabled else { return false }
+        let asked = checkedFor()
+        // "" sanitizes to no label, so a generated id stays off the wire, as in show().
+        guard case .offers = await sheet.eligibility(selectedUseCase, label ?? "") else { return false }
+        // A one-shot check has no host to drop a late answer: a user, language or attributes change
+        // while it ran makes it the old state's, as on Android.
+        return asked != nil && checkedFor() == asked
     }
 
     // MARK: - Internal
@@ -352,5 +415,17 @@ internal struct PlacementBuilder: PlacementBuilderProtocol {
             overrides[variable] = text
         }
         return overrides
+    }
+}
+
+/// The user, language and request attributes a placement check searched for.
+internal struct PlacementCheckState: Equatable {
+    let userId: String
+    let language: String?
+    let attributes: UserAttributes
+
+    @MainActor static func live() -> PlacementCheckState? {
+        guard let user = Encore.shared.services?.user else { return nil }
+        return PlacementCheckState(userId: user.currentUserId, language: user.language, attributes: user.requestAttributes)
     }
 }

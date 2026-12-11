@@ -137,6 +137,12 @@ struct OfferContext {
             if let v = values.rewardOtherGifts { variables["rewardOtherGifts"] = v }
         }
 
+        #if DEBUG
+        // A dev variant file has no server to turn its `defaultCopy` into reward copy, so do it as /config
+        // does (cta → rewardCta, headline → rewardHeadline, decline → rewardDecline), served values winning.
+        for (key, value) in SDUIDevConfig.devRewardCopy where variables[key] == nil { variables[key] = value }
+        #endif
+
         // Extract entitlement values
         if let entitlements = entitlements {
             if let v = entitlements.entitlementValue {
@@ -207,7 +213,10 @@ struct OfferContext {
     // MARK: - Convenience Accessors
     
     /// Appearance mode from UI values
-    var appearanceMode: AppearanceMode {
+    var appearanceMode: AppearanceMode { Self.appearanceMode(for: uiValues) }
+
+    /// The rule behind `appearanceMode`, for callers that run before the context exists.
+    static func appearanceMode(for uiValues: UIValues?) -> AppearanceMode {
         guard let mode = uiValues?.appearanceMode else { return .auto }
         switch mode {
         case .light: return .light

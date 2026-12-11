@@ -1,39 +1,19 @@
-// Sources/Encore/Core/Infrastructure/Logging/Logger.swift
-//
-// Unified logging infrastructure for the Encore SDK.
-// Provides level-based logging with automatic error reporting.
-//
-// Backend: Apple unified logging (`os.Logger`). One call = one structured
-// console entry, so multiline payloads (e.g. pretty-printed analytics JSON)
-// stay attached to their log record instead of fragmenting across stdout
-// lines and breaking Xcode console filtering.
-//
+// Level-based logging for the SDK, with errors reported to the errors service once it exists.
+// Backed by `os.Logger`, so a multiline payload stays one console entry and Xcode filtering works.
 
 import Foundation
 import os
 
 // MARK: - Logger
 
-/// Stateless logger for the Encore SDK.
-/// Works before and after SDK configuration.
-/// Automatically reports errors to backend when Errors service is available.
-///
-/// **Thread Safety:** All methods are stateless and thread-safe. The cached
-/// `os.Logger` instances are built once at first use and never mutated.
+/// Stateless, thread-safe logger that works before and after configuration. The cached
+/// `os.Logger` instances are built once and never mutated.
 internal enum Logger {
 
     // MARK: - Concern
 
-    /// The SDK subsystem a log line belongs to. Raw values become `os.Logger`
-    /// categories (Xcode's Category column), replacing the hand-rolled
-    /// `[Analytics]` / `[IAP]` / `[ENTITLEMENTS]`-style bracket tags.
-    ///
-    /// Distinct from `ErrorContext`, which is the backend error-reporting wire
-    /// taxonomy (snake_case, operation-scoped: `fetch_offer_data`, …). Concern
-    /// is the console-filtering vocabulary (PascalCase, subsystem-scoped).
-    /// `Logger.error` derives its concern from the `ErrorContext` it already
-    /// receives — see `concern(for:)` — so the two vocabularies stay
-    /// reconciled without widening the error API.
+    /// The subsystem a log line belongs to; raw values are Xcode's Category column. Distinct from
+    /// `ErrorContext`, the backend's error taxonomy, which `concern(for:)` maps onto it.
     internal enum Concern: String, CaseIterable {
         case core = "Core"                    // default: storage, outbox internals, misc infra
         case configuration = "Configuration"  // SDK config, remote config, SDUI dev variants
@@ -143,12 +123,25 @@ internal enum Logger {
 
     #if DEBUG
     /// Sees every message, at any level, before the level gate. Tests only.
-    nonisolated(unsafe) static var testSink: ((String) -> Void)?
+    /// Set, cleared and called under one non-recursive lock, so a sink must not log or touch `testSink`.
+    static var testSink: ((String) -> Void)? {
+        get { withTestSinkLock { storedTestSink } }
+        set { withTestSinkLock { storedTestSink = newValue } }
+    }
+    nonisolated(unsafe) private static var storedTestSink: ((String) -> Void)?
+    private static let testSinkLock = NSLock()
+
+    /// Runs `body` under the sink's lock: for a test that reads its sink's array while another thread may log.
+    static func withTestSinkLock<T>(_ body: () throws -> T) rethrows -> T {
+        testSinkLock.lock()
+        defer { testSinkLock.unlock() }
+        return try body()
+    }
     #endif
 
     private static func log(level: Encore.LogLevel, concern: Concern, message: String) {
         #if DEBUG
-        testSink?(message)
+        withTestSinkLock { storedTestSink?(message) }
         #endif
         guard isEnabled(level) else { return }
 
@@ -175,14 +168,14 @@ internal enum Logger {
     /// Maps the backend error-reporting taxonomy onto the console category
     /// vocabulary so `Logger.error` lands in the right Xcode category without
     /// callers passing a concern alongside the context they already provide.
-    private static func concern(for context: ErrorContext) -> Concern {
+    static func concern(for context: ErrorContext) -> Concern {
         switch context {
         case .configuration: return .configuration
         case .presentOfferInitialization: return .presentation
         case .fetchOfferData, .startTransaction, .verifyTransaction, .logImpression: return .offers
         case .fetchEntitlements, .grantSignal: return .entitlements
         case .apiRequest: return .network
-        case .outbox: return .core
+        case .outbox, .wrapper: return .core
         case .analytics: return .analytics
         }
     }

@@ -30,7 +30,7 @@ internal enum TriggerTextSlots {
     /// `text` as a look may draw it, or nil to keep the variant's default. In order: strip control
     /// characters, U+2028/U+2029, bidi embeddings, overrides and isolates (keeping LRM, RLM, ALM) and
     /// unpaired surrogates (U+FFFD in Swift); trim both ends; nothing visible left is nil; cut to 120 UTF-16 units, never
-    /// mid pair; anything still holding `${` is nil.
+    /// mid pair; nothing visible left after the cut, or anything still holding `${`, is nil.
     static func sanitized(_ text: String?) -> String? {
         guard let text else { return nil }
         // A Swift string holds no unpaired surrogate: one arriving from an NSString (a bridge) is
@@ -47,6 +47,8 @@ internal enum TriggerTextSlots {
             units = Array(units.prefix(cut))
         }
         let result = String(decoding: units, as: UTF16.self)
+        // Again after the cut: 120 invisible marks then text must not blank the default.
+        guard result.unicodeScalars.contains(where: { !isInvisible($0) }) else { return nil }
         return result.contains("${") ? nil : result
     }
 

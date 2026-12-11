@@ -21,7 +21,7 @@ internal protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /publisher/sdk/v1/offers/search`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/offers/search/post`.
     func post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search(_ input: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input) async throws -> Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Output
-    /// Rebrokering catalog: the full set of offers your app may serve to a given end user, to render on your own surface. Two hard, server-enforced filters always apply: entitlement (your app's opt-outs + whitelist) and geo (offers not redeemable in the end user's country are dropped: non-redeemable offers are never returned). Serve path requires `userId` (a stable end-user identifier) and geo (`countryCode`, or the end user's IP forwarded via X-Forwarded-For); missing either is a 400. On the serve path, offers this end user already completed (a confirmed conversion, or a Yes they reported through an Encore SDK) are left out. Each returned creative carries a tokenized `clickUrl`: route the end user there on tap and it records an attributed transaction (bound to your app, the offer, the creative, and the userId) then 302s to the advertiser. Filter to your curated offer IDs and order CLIENT-SIDE, falling back to other returned offers so your surface is never empty (the server does not narrow to your picks). Set `includeAllRegions: true` for config-time discovery of your full addressable inventory (skips geo, needs no userId, returns no clickUrls; each offer carries targetCountries); not for display. Authentication: publishable key (X-API-Key: pk_live_* / pk_test_*).
+    /// Rebrokering catalog: the full set of offers your app may serve to a given end user, to render on your own surface. Two hard, server-enforced filters always apply: entitlement (your app's opt-outs + whitelist) and geo (offers not redeemable in the end user's country are dropped: non-redeemable offers are never returned). Serve path requires `userId` (a stable end-user identifier) and geo (`countryCode`, or the end user's IP forwarded via X-Forwarded-For); missing either is a 400. On the serve path, the end user's stored age (set through the user attributes route) also applies: under 13 returns no offers, 13 to 17 gets offers rated 13 or below, and with no stored age an offer that needs a known age (such as a prescription medicine offer) is not returned. With `includeAllRegions: true` no end user is served, so that known-age rule does not apply. On the serve path, offers this end user already completed (a brand-confirmed conversion, theirs or carried over at identify) are left out. An offer they only said Yes to through an Encore SDK is still returned. Each returned creative carries a tokenized `clickUrl`: route the end user there on tap and it records an attributed transaction (bound to your app, the offer, the creative, and the userId) then 302s to the advertiser. Filter to your curated offer IDs and order CLIENT-SIDE, falling back to other returned offers so your surface is never empty (the server does not narrow to your picks). Set `includeAllRegions: true` for config-time discovery of your full addressable inventory (skips geo, needs no userId, returns no clickUrls; each offer carries targetCountries); not for display. Authentication: publishable key (X-API-Key: pk_live_* / pk_test_*).
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/offers/catalog`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/offers/catalog/post`.
@@ -41,7 +41,7 @@ internal protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /publisher/sdk/v1/offers/impressions/{impression_uid}/delivered`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/offers/impressions/{impression_uid}/delivered/post`.
     func post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_impressions_sol__lcub_impression_uid_rcub__sol_delivered(_ input: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_impressions_sol__lcub_impression_uid_rcub__sol_delivered.Input) async throws -> Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_impressions_sol__lcub_impression_uid_rcub__sol_delivered.Output
-    /// Create a new transaction for a specific campaign. 409 with code 'offerAlreadyCompleted' when this user already completed the offer, or said Yes to it through a self-report: drop the offer from the list rather than retrying. The app-wide trial-limit 409 carries no code.
+    /// Create a new transaction for a specific campaign. 409 with code 'offerAlreadyCompleted' when this user already completed the offer (a brand-confirmed completion, theirs or carried over at identify; never a self-reported Yes): drop the offer from the list rather than retrying. The app-wide trial-limit 409 carries no code.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/transactions`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/post`.
@@ -51,17 +51,17 @@ internal protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /publisher/sdk/v1/transactions/preload`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/preload/post`.
     func post_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol_preload(_ input: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol_preload.Input) async throws -> Operations.post_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol_preload.Output
-    /// Send a grant signal (provisional or final). Must be idempotent.
+    /// Send a grant signal (provisional or final). Must be idempotent. 404 when the transaction does not exist or belongs to an app outside this key's project.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/transactions/{transactionId}/signals`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/signals/post`.
     func post_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_signals(_ input: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_signals.Input) async throws -> Operations.post_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_signals.Output
-    /// Record that the user answered "Yes, I completed it" to a reward-for-trying offer, and decide whether the app may grant its own prize. Send it on EVERY tapped Yes, prize or not: the Yes is stored per person (the app's user id), so the offer is hidden from that person on every surface and a re-claim is refused (409 offerAlreadyCompleted), including after a reinstall or on a second device. granted is true only for the first Yes per person per offer, while the person is under the app's daily limit (a rolling 24 hours). Treat no answer as no prize. Idempotent on reportId. Never changes the transaction: no status, payout, entitlement or webhook. 404 when the transaction does not belong to this app, or userId is not the current user id of the person who claimed it. The server cannot tell an identified user from an SDK-generated anonymous id: an app that wants prizes kept to signed-in users must gate the promise client-side.
+    /// Record that the user answered "Yes, I completed it" to a reward-for-trying offer, and decide whether the app may grant its own prize. Send it on EVERY tapped Yes, prize or not: the Yes is stored per person (the app's user id), so a later Yes on the same offer never earns again, including after a reinstall or on a second device. A Yes never hides the offer or refuses a re-claim: only a completion does. granted is true only for the first Yes per person per offer, while the person is under the app's daily limit (a rolling 24 hours). Treat no answer as no prize. Idempotent on reportId. Never changes the transaction: no status, payout, entitlement or webhook. 404 when the transaction does not belong to this app, or userId is not the current user id of the person who claimed it. This route does not distinguish an identified user from an SDK-generated anonymous id: an app that wants prizes kept to signed-in users must gate the promise client-side.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/transactions/{transactionId}/self-report`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/self-report/post`.
     func post_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_self_hyphen_report(_ input: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_self_hyphen_report.Input) async throws -> Operations.post_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_self_hyphen_report.Output
-    /// Get verification status for a transaction. Pass verify=true to actively fetch from the advertiser before returning.
+    /// Get verification status for a transaction. verify=true settles demo campaigns only; it never contacts an advertiser network. Completion is owned by the server-side poller, so clients should read the plain status. 404 when the transaction does not exist or belongs to an app outside this key's project.
     ///
     /// - Remark: HTTP `GET /publisher/sdk/v1/transactions/{transactionId}/status`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/status/get`.
@@ -91,30 +91,32 @@ internal protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /publisher/sdk/v1/ui-config`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/ui-config/get`.
     func get_sol_publisher_sol_sdk_sol_v1_sol_ui_hyphen_config(_ input: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_ui_hyphen_config.Input) async throws -> Operations.get_sol_publisher_sol_sdk_sol_v1_sol_ui_hyphen_config.Output
-    /// Get unified SDK configuration including SDUI, entitlements, experiments, and remote config. This endpoint replaces /ui-config with a cleaner structure. Entitlement mode is implicit: if entitlements.iap.productId exists, use IAP mode; otherwise use Native mode. Pass `useCase` to configure a surface other than churn-intervention; the response echoes it as ui.useCase. `demoVariant` names an SDUI variant to serve for this request. It is honoured on a TEST key (pk_test_*) for any app, and on a live key only for Encore's own demo apps; for every other app it is ignored silently (never an error). It exists for demos and previews: Encore's own demo pages, and a publisher who wants to see the other variants against their own test key. `placementId` selects a variant an admin pinned to that placement, in `ui` only; any label without a pin resolves as before. `trigger` makes this a trigger component request (GiftsButton, ClaimReminder): `useCase` is then required and is the real use case it serves, `layout` pins a look and `autoOpen=off` opts the mount out of looks that open the sheet by itself (any other present value also reads as off); a missing useCase or a malformed trigger or layout is a 400. Without `trigger`, `layout` and `autoOpen` are ignored. Requesting a surface is all it takes to be served it — no setup call is required. A surface Encore has explicitly switched off for this app, or one with no variant available, returns ui.template: null — clients must no-op, never reuse another use case's template.
+    /// Get unified SDK configuration including SDUI, entitlements, experiments, and remote config. This endpoint replaces /ui-config with a cleaner structure. Entitlement mode is implicit: if entitlements.iap.productId exists, use IAP mode; otherwise use Native mode. Pass `useCase` to configure a surface other than churn-intervention; the response echoes it as ui.useCase. `demoVariant` names an SDUI variant to serve for this request. It is honoured on a TEST key (pk_test_*) for any app, and on a live key only for Encore's own demo apps; for every other app it is ignored silently (never an error). It exists for demos and previews: Encore's own demo pages, and a publisher who wants to see the other variants against their own test key. `placementId` selects a variant an admin pinned to that placement, in `ui` only; any label without a pin resolves as before. `sceneLevel` is the scene level the SDK can draw and `sceneCaps` the named capabilities its engine draws; a 3D variant the client cannot meet even at its easiest tier (a scene's server-side `downlevel`) is served as its use case's default, one it meets at a lower tier is sent that tier (`ui.intendedVariantId` names it, `ui.fallbackReason` says which), one the client meets carries that default as `ui.fallback`, and any bad value reads as 0 or none, never a 4xx. `trigger` makes this a trigger component request (GiftsButton, ClaimReminder): `useCase` is then required and is the real use case it serves, `layout` pins a look and `autoOpen=off` opts the mount out of looks that open the sheet by itself (any other present value also reads as off); a missing useCase or a malformed trigger or layout is a 400. Without `trigger`, `layout` and `autoOpen` are ignored. Requesting a surface is all it takes to be served it — no setup call is required. A surface Encore has explicitly switched off for this app, or one with no variant available, returns ui.template: null — clients must no-op, never reuse another use case's template.
     ///
     /// - Remark: HTTP `GET /publisher/sdk/v1/config`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/config/get`.
     func get_sol_publisher_sol_sdk_sol_v1_sol_config(_ input: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Input) async throws -> Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output
-    /// Initialize user (idempotent). Called on SDK init to ensure user exists. Returns canonical UUID.
+    /// Initialize user (idempotent). Called on SDK init to ensure user exists. Returns canonical UUID. attributes.email and attributes.name are stored only for an app declared adults_only; for any other app they are accepted and ignored, and the response is the same.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/users`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/users/post`.
     func post_sol_publisher_sol_sdk_sol_v1_sol_users(_ input: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_users.Input) async throws -> Operations.post_sol_publisher_sol_sdk_sol_v1_sol_users.Output
-    /// Update user identity (anonymous→identified). Updates the user's app_user_id. Called when developer calls SDK.identify() after login. When newUserId already exists (the person signed in before, e.g. on another device), the anonymous user's completed and self-reported offers are copied onto that account, so they stay hidden and cannot be re-claimed. The copy is taken once, at this call: send any queued self-reports BEFORE it. A report for the anonymous user's claim that arrives afterwards is refused if it carries newUserId (404), and recorded on the anonymous user only, not this account, if it carries currentUserId.
+    /// Update user identity (anonymous→identified). Renames an anonymous user's app_user_id. Called when developer calls SDK.identify() after login. attributes.email and attributes.name are stored only for an app declared adults_only; for any other app they are accepted and ignored, and the response is the same. When currentUserId is a known identified user and newUserId is new, a new user is created for newUserId and currentUserId keeps its own. A user is known as identified once identify names it, or the identified_at backfill marks it; the backfill skips UUID-shaped ids, so an older user with one is still renamed. When newUserId already exists (the person signed in before, e.g. on another device), the anonymous user's completed and self-reported offers are copied onto that account: a completed one stays hidden and cannot be re-claimed, and a Yes never earns the prize twice. The copy is taken once, at this call: send any queued self-reports BEFORE it. A report for the anonymous user's claim that arrives afterwards is refused if it carries newUserId (404), and recorded on the anonymous user only, not this account, if it carries currentUserId.
     ///
     /// - Remark: HTTP `PATCH /publisher/sdk/v1/users/identify`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/users/identify/patch`.
     func patch_sol_publisher_sol_sdk_sol_v1_sol_users_sol_identify(_ input: Operations.patch_sol_publisher_sol_sdk_sol_v1_sol_users_sol_identify.Input) async throws -> Operations.patch_sol_publisher_sol_sdk_sol_v1_sol_users_sol_identify.Output
-    /// Store targeting attributes against a user, ahead of opening the hosted offer page, so the page URL carries only apiKey and userId instead of the attributes themselves. A URL is written into webview history and into hosting access logs and cannot be unwritten. Idempotent on (app, userId): each call REPLACES the previously stored set rather than merging into it. No expiry — the last set stays authoritative until a newer one arrives, and is removed by a data-subject erasure request.
+    /// Store targeting attributes against a user, ahead of opening the hosted offer page, so the page URL carries only apiKey and userId instead of the attributes themselves. A URL is written into webview history and into hosting access logs and cannot be unwritten.
+    ///
+    /// MERGE. Each call merges into the stored set: a key you send replaces the stored value, a key you omit is kept, and `null` deletes the stored key. `custom` is one key: sending it replaces the whole stored `custom` object. The one exception: `null` does not delete a stored age under 18. Send a corrected age, or use a data-subject erasure request. No expiry: the set stays until a later write changes it or an erasure request removes it.
     ///
     /// Precedence: an attribute sent on an /offers/search or /offers/feed request always WINS over the stored one. The stored set only fills an attribute the request omits.
     ///
     /// LANGUAGE is accepted and ignored: it is never stored. The hosted page and the SDKs send it on each request, else Accept-Language decides.
     ///
-    /// AGE. Send `age` as a whole-number integer. If you hold only a RANGE, send its LOWEST end — "13-17" is sent as 13, never 15 and never 17. Sending the middle of a range silently defeats the under-age check: flooring can never mask a minor, a midpoint can. An age below 18 restricts that user to age-appropriate inventory ranked by the app-level bandit, with NO per-user personalisation — offers are still served. For such a user only `age` and `countryCode` are STORED — the attributes that decide where an offer may legally appear; everything else you sent is discarded, `custom` included, and the response reports `minor`. The instant you sent the set is recorded, so a stored age is aged forward rather than frozen. `dateOfBirth` is refused: `age` carries the same targeting value with far less identifying power.
+    /// AGE. Send `age` as a whole-number integer. If you hold only a RANGE, send its LOWEST end: "13-17" is sent as 13, never 15 and never 17. Sending the middle of a range defeats the under-age check: flooring can never mask a minor, a midpoint can. An age below 13 means no offers on search, feed, show and catalog serve mode. An age of 13 to 17 restricts that user to age-appropriate inventory ranked by the app-level bandit, with NO per-user personalisation. For a user under 18, or any user of an app declared child_directed or with personalization turned off, only `age` and `countryCode` are STORED, the attributes that decide where an offer may legally appear. Every other key, stored or sent, is dropped, `custom` included; for a user under 18 the response reports `minor`. The instant the age was sent is recorded, so a stored age is aged forward rather than frozen. `dateOfBirth` is refused: `age` carries the same targeting value with far less identifying power.
     ///
-    /// GATED KEYS. email, firstName, lastName, mobile, phoneNumber, postcode, postalCode, latitude, longitude and gender are accepted ONLY from an app whose audience is declared adults_only (store-rated 18+). Any other status, including the default, is refused with 400. `age` is NOT gated — it is accepted from any app, because it is what restricts what a user is shown rather than something that identifies them. Unrecognised keys are refused rather than ignored. Authentication: publishable key (X-API-Key: pk_live_* / pk_test_*).
+    /// GATED KEYS. email, firstName, lastName, mobile, phoneNumber, postcode, postalCode, latitude and longitude are stored ONLY for an app whose audience is declared adults_only (store-rated 18+). gender is stored only when the user may be personalized: a known adult in any app not declared child_directed, or a user of unknown age in an app declared adults_only or not_child_directed, when the app has not turned personalization off, and only as female, male or undisclosed (any other gender value is dropped). Otherwise these keys are dropped and the rest of the write is stored; the call does not fail. latitude and longitude are used only to match geofenced (local) offers, never for ranking or analytics. `age` is NOT gated: it is accepted from any app, because it restricts what a user is shown rather than identifying them. Unrecognised keys are refused with 400 rather than ignored. Authentication: publishable key (X-API-Key: pk_live_* / pk_test_*).
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/users/attributes`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/users/attributes/post`.
@@ -129,7 +131,7 @@ internal protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /publisher/sdk/v1/promo-signature`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/promo-signature/get`.
     func get_sol_publisher_sol_sdk_sol_v1_sol_promo_hyphen_signature(_ input: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_promo_hyphen_signature.Input) async throws -> Operations.get_sol_publisher_sol_sdk_sol_v1_sol_promo_hyphen_signature.Output
-    /// Simulate a conversion postback for the Halcyon Stream campaign. Unauthenticated; hard-scoped to the demo campaign at the service layer.
+    /// Simulate a conversion postback for the Halcyon Stream campaign. Unauthenticated; hard-scoped to the demo campaign at the service layer. Any other transaction answers 404, the same as an unknown id.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/test/conversions/complete`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/test/conversions/complete/post`.
@@ -184,6 +186,11 @@ internal protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /publisher/sdk/v1/creators/{creatorId}/stats`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/creators/{creatorId}/stats/get`.
     func get_sol_publisher_sol_sdk_sol_v1_sol_creators_sol__lcub_creatorId_rcub__sol_stats(_ input: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_creators_sol__lcub_creatorId_rcub__sol_stats.Input) async throws -> Operations.get_sol_publisher_sol_sdk_sol_v1_sol_creators_sol__lcub_creatorId_rcub__sol_stats.Output
+    /// Server-to-server only (HMAC; the signature covers the query string). Returns the link that sends this user back to an unfinished offer, or `claimUrl: null` with a `reason`. 404 unless the claim belongs to an app in your project (and, when `userId` is sent, that user owns it); a claim of an erased user is always 404, and a test key sees only claims made in a development environment. Leaving out `userId` skips the ownership check, so sending the link to the right user is up to you; a claim made before identify() keeps its pre-identify owner, so omit `userId` to reach it.
+    ///
+    /// - Remark: HTTP `GET /publisher/sdk/v1/transactions/{transactionId}/claim-url`.
+    /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/claim-url/get`.
+    func get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url(_ input: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Input) async throws -> Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output
     /// Ingest analytics events (single or batch). Validates with Zod and enqueues to Kafka.
     ///
     /// - Remark: HTTP `POST /v1/events`.
@@ -219,13 +226,13 @@ extension APIProtocol {
             body: body
         ))
     }
-    /// Rebrokering catalog: the full set of offers your app may serve to a given end user, to render on your own surface. Two hard, server-enforced filters always apply: entitlement (your app's opt-outs + whitelist) and geo (offers not redeemable in the end user's country are dropped: non-redeemable offers are never returned). Serve path requires `userId` (a stable end-user identifier) and geo (`countryCode`, or the end user's IP forwarded via X-Forwarded-For); missing either is a 400. On the serve path, offers this end user already completed (a confirmed conversion, or a Yes they reported through an Encore SDK) are left out. Each returned creative carries a tokenized `clickUrl`: route the end user there on tap and it records an attributed transaction (bound to your app, the offer, the creative, and the userId) then 302s to the advertiser. Filter to your curated offer IDs and order CLIENT-SIDE, falling back to other returned offers so your surface is never empty (the server does not narrow to your picks). Set `includeAllRegions: true` for config-time discovery of your full addressable inventory (skips geo, needs no userId, returns no clickUrls; each offer carries targetCountries); not for display. Authentication: publishable key (X-API-Key: pk_live_* / pk_test_*).
+    /// Rebrokering catalog: the full set of offers your app may serve to a given end user, to render on your own surface. Two hard, server-enforced filters always apply: entitlement (your app's opt-outs + whitelist) and geo (offers not redeemable in the end user's country are dropped: non-redeemable offers are never returned). Serve path requires `userId` (a stable end-user identifier) and geo (`countryCode`, or the end user's IP forwarded via X-Forwarded-For); missing either is a 400. On the serve path, the end user's stored age (set through the user attributes route) also applies: under 13 returns no offers, 13 to 17 gets offers rated 13 or below, and with no stored age an offer that needs a known age (such as a prescription medicine offer) is not returned. With `includeAllRegions: true` no end user is served, so that known-age rule does not apply. On the serve path, offers this end user already completed (a brand-confirmed conversion, theirs or carried over at identify) are left out. An offer they only said Yes to through an Encore SDK is still returned. Each returned creative carries a tokenized `clickUrl`: route the end user there on tap and it records an attributed transaction (bound to your app, the offer, the creative, and the userId) then 302s to the advertiser. Filter to your curated offer IDs and order CLIENT-SIDE, falling back to other returned offers so your surface is never empty (the server does not narrow to your picks). Set `includeAllRegions: true` for config-time discovery of your full addressable inventory (skips geo, needs no userId, returns no clickUrls; each offer carries targetCountries); not for display. Authentication: publishable key (X-API-Key: pk_live_* / pk_test_*).
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/offers/catalog`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/offers/catalog/post`.
     internal func post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog(
         headers: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Input.Headers = .init(),
-        body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Input.Body? = nil
+        body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Input.Body
     ) async throws -> Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Output {
         try await post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog(Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Input(
             headers: headers,
@@ -273,7 +280,7 @@ extension APIProtocol {
             body: body
         ))
     }
-    /// Create a new transaction for a specific campaign. 409 with code 'offerAlreadyCompleted' when this user already completed the offer, or said Yes to it through a self-report: drop the offer from the list rather than retrying. The app-wide trial-limit 409 carries no code.
+    /// Create a new transaction for a specific campaign. 409 with code 'offerAlreadyCompleted' when this user already completed the offer (a brand-confirmed completion, theirs or carried over at identify; never a self-reported Yes): drop the offer from the list rather than retrying. The app-wide trial-limit 409 carries no code.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/transactions`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/post`.
@@ -299,7 +306,7 @@ extension APIProtocol {
             body: body
         ))
     }
-    /// Send a grant signal (provisional or final). Must be idempotent.
+    /// Send a grant signal (provisional or final). Must be idempotent. 404 when the transaction does not exist or belongs to an app outside this key's project.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/transactions/{transactionId}/signals`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/signals/post`.
@@ -314,7 +321,7 @@ extension APIProtocol {
             body: body
         ))
     }
-    /// Record that the user answered "Yes, I completed it" to a reward-for-trying offer, and decide whether the app may grant its own prize. Send it on EVERY tapped Yes, prize or not: the Yes is stored per person (the app's user id), so the offer is hidden from that person on every surface and a re-claim is refused (409 offerAlreadyCompleted), including after a reinstall or on a second device. granted is true only for the first Yes per person per offer, while the person is under the app's daily limit (a rolling 24 hours). Treat no answer as no prize. Idempotent on reportId. Never changes the transaction: no status, payout, entitlement or webhook. 404 when the transaction does not belong to this app, or userId is not the current user id of the person who claimed it. The server cannot tell an identified user from an SDK-generated anonymous id: an app that wants prizes kept to signed-in users must gate the promise client-side.
+    /// Record that the user answered "Yes, I completed it" to a reward-for-trying offer, and decide whether the app may grant its own prize. Send it on EVERY tapped Yes, prize or not: the Yes is stored per person (the app's user id), so a later Yes on the same offer never earns again, including after a reinstall or on a second device. A Yes never hides the offer or refuses a re-claim: only a completion does. granted is true only for the first Yes per person per offer, while the person is under the app's daily limit (a rolling 24 hours). Treat no answer as no prize. Idempotent on reportId. Never changes the transaction: no status, payout, entitlement or webhook. 404 when the transaction does not belong to this app, or userId is not the current user id of the person who claimed it. This route does not distinguish an identified user from an SDK-generated anonymous id: an app that wants prizes kept to signed-in users must gate the promise client-side.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/transactions/{transactionId}/self-report`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/self-report/post`.
@@ -329,7 +336,7 @@ extension APIProtocol {
             body: body
         ))
     }
-    /// Get verification status for a transaction. Pass verify=true to actively fetch from the advertiser before returning.
+    /// Get verification status for a transaction. verify=true settles demo campaigns only; it never contacts an advertiser network. Completion is owned by the server-side poller, so clients should read the plain status. 404 when the transaction does not exist or belongs to an app outside this key's project.
     ///
     /// - Remark: HTTP `GET /publisher/sdk/v1/transactions/{transactionId}/status`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/status/get`.
@@ -409,7 +416,7 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// Get unified SDK configuration including SDUI, entitlements, experiments, and remote config. This endpoint replaces /ui-config with a cleaner structure. Entitlement mode is implicit: if entitlements.iap.productId exists, use IAP mode; otherwise use Native mode. Pass `useCase` to configure a surface other than churn-intervention; the response echoes it as ui.useCase. `demoVariant` names an SDUI variant to serve for this request. It is honoured on a TEST key (pk_test_*) for any app, and on a live key only for Encore's own demo apps; for every other app it is ignored silently (never an error). It exists for demos and previews: Encore's own demo pages, and a publisher who wants to see the other variants against their own test key. `placementId` selects a variant an admin pinned to that placement, in `ui` only; any label without a pin resolves as before. `trigger` makes this a trigger component request (GiftsButton, ClaimReminder): `useCase` is then required and is the real use case it serves, `layout` pins a look and `autoOpen=off` opts the mount out of looks that open the sheet by itself (any other present value also reads as off); a missing useCase or a malformed trigger or layout is a 400. Without `trigger`, `layout` and `autoOpen` are ignored. Requesting a surface is all it takes to be served it — no setup call is required. A surface Encore has explicitly switched off for this app, or one with no variant available, returns ui.template: null — clients must no-op, never reuse another use case's template.
+    /// Get unified SDK configuration including SDUI, entitlements, experiments, and remote config. This endpoint replaces /ui-config with a cleaner structure. Entitlement mode is implicit: if entitlements.iap.productId exists, use IAP mode; otherwise use Native mode. Pass `useCase` to configure a surface other than churn-intervention; the response echoes it as ui.useCase. `demoVariant` names an SDUI variant to serve for this request. It is honoured on a TEST key (pk_test_*) for any app, and on a live key only for Encore's own demo apps; for every other app it is ignored silently (never an error). It exists for demos and previews: Encore's own demo pages, and a publisher who wants to see the other variants against their own test key. `placementId` selects a variant an admin pinned to that placement, in `ui` only; any label without a pin resolves as before. `sceneLevel` is the scene level the SDK can draw and `sceneCaps` the named capabilities its engine draws; a 3D variant the client cannot meet even at its easiest tier (a scene's server-side `downlevel`) is served as its use case's default, one it meets at a lower tier is sent that tier (`ui.intendedVariantId` names it, `ui.fallbackReason` says which), one the client meets carries that default as `ui.fallback`, and any bad value reads as 0 or none, never a 4xx. `trigger` makes this a trigger component request (GiftsButton, ClaimReminder): `useCase` is then required and is the real use case it serves, `layout` pins a look and `autoOpen=off` opts the mount out of looks that open the sheet by itself (any other present value also reads as off); a missing useCase or a malformed trigger or layout is a 400. Without `trigger`, `layout` and `autoOpen` are ignored. Requesting a surface is all it takes to be served it — no setup call is required. A surface Encore has explicitly switched off for this app, or one with no variant available, returns ui.template: null — clients must no-op, never reuse another use case's template.
     ///
     /// - Remark: HTTP `GET /publisher/sdk/v1/config`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/config/get`.
@@ -422,7 +429,7 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// Initialize user (idempotent). Called on SDK init to ensure user exists. Returns canonical UUID.
+    /// Initialize user (idempotent). Called on SDK init to ensure user exists. Returns canonical UUID. attributes.email and attributes.name are stored only for an app declared adults_only; for any other app they are accepted and ignored, and the response is the same.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/users`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/users/post`.
@@ -435,7 +442,7 @@ extension APIProtocol {
             body: body
         ))
     }
-    /// Update user identity (anonymous→identified). Updates the user's app_user_id. Called when developer calls SDK.identify() after login. When newUserId already exists (the person signed in before, e.g. on another device), the anonymous user's completed and self-reported offers are copied onto that account, so they stay hidden and cannot be re-claimed. The copy is taken once, at this call: send any queued self-reports BEFORE it. A report for the anonymous user's claim that arrives afterwards is refused if it carries newUserId (404), and recorded on the anonymous user only, not this account, if it carries currentUserId.
+    /// Update user identity (anonymous→identified). Renames an anonymous user's app_user_id. Called when developer calls SDK.identify() after login. attributes.email and attributes.name are stored only for an app declared adults_only; for any other app they are accepted and ignored, and the response is the same. When currentUserId is a known identified user and newUserId is new, a new user is created for newUserId and currentUserId keeps its own. A user is known as identified once identify names it, or the identified_at backfill marks it; the backfill skips UUID-shaped ids, so an older user with one is still renamed. When newUserId already exists (the person signed in before, e.g. on another device), the anonymous user's completed and self-reported offers are copied onto that account: a completed one stays hidden and cannot be re-claimed, and a Yes never earns the prize twice. The copy is taken once, at this call: send any queued self-reports BEFORE it. A report for the anonymous user's claim that arrives afterwards is refused if it carries newUserId (404), and recorded on the anonymous user only, not this account, if it carries currentUserId.
     ///
     /// - Remark: HTTP `PATCH /publisher/sdk/v1/users/identify`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/users/identify/patch`.
@@ -448,15 +455,17 @@ extension APIProtocol {
             body: body
         ))
     }
-    /// Store targeting attributes against a user, ahead of opening the hosted offer page, so the page URL carries only apiKey and userId instead of the attributes themselves. A URL is written into webview history and into hosting access logs and cannot be unwritten. Idempotent on (app, userId): each call REPLACES the previously stored set rather than merging into it. No expiry — the last set stays authoritative until a newer one arrives, and is removed by a data-subject erasure request.
+    /// Store targeting attributes against a user, ahead of opening the hosted offer page, so the page URL carries only apiKey and userId instead of the attributes themselves. A URL is written into webview history and into hosting access logs and cannot be unwritten.
+    ///
+    /// MERGE. Each call merges into the stored set: a key you send replaces the stored value, a key you omit is kept, and `null` deletes the stored key. `custom` is one key: sending it replaces the whole stored `custom` object. The one exception: `null` does not delete a stored age under 18. Send a corrected age, or use a data-subject erasure request. No expiry: the set stays until a later write changes it or an erasure request removes it.
     ///
     /// Precedence: an attribute sent on an /offers/search or /offers/feed request always WINS over the stored one. The stored set only fills an attribute the request omits.
     ///
     /// LANGUAGE is accepted and ignored: it is never stored. The hosted page and the SDKs send it on each request, else Accept-Language decides.
     ///
-    /// AGE. Send `age` as a whole-number integer. If you hold only a RANGE, send its LOWEST end — "13-17" is sent as 13, never 15 and never 17. Sending the middle of a range silently defeats the under-age check: flooring can never mask a minor, a midpoint can. An age below 18 restricts that user to age-appropriate inventory ranked by the app-level bandit, with NO per-user personalisation — offers are still served. For such a user only `age` and `countryCode` are STORED — the attributes that decide where an offer may legally appear; everything else you sent is discarded, `custom` included, and the response reports `minor`. The instant you sent the set is recorded, so a stored age is aged forward rather than frozen. `dateOfBirth` is refused: `age` carries the same targeting value with far less identifying power.
+    /// AGE. Send `age` as a whole-number integer. If you hold only a RANGE, send its LOWEST end: "13-17" is sent as 13, never 15 and never 17. Sending the middle of a range defeats the under-age check: flooring can never mask a minor, a midpoint can. An age below 13 means no offers on search, feed, show and catalog serve mode. An age of 13 to 17 restricts that user to age-appropriate inventory ranked by the app-level bandit, with NO per-user personalisation. For a user under 18, or any user of an app declared child_directed or with personalization turned off, only `age` and `countryCode` are STORED, the attributes that decide where an offer may legally appear. Every other key, stored or sent, is dropped, `custom` included; for a user under 18 the response reports `minor`. The instant the age was sent is recorded, so a stored age is aged forward rather than frozen. `dateOfBirth` is refused: `age` carries the same targeting value with far less identifying power.
     ///
-    /// GATED KEYS. email, firstName, lastName, mobile, phoneNumber, postcode, postalCode, latitude, longitude and gender are accepted ONLY from an app whose audience is declared adults_only (store-rated 18+). Any other status, including the default, is refused with 400. `age` is NOT gated — it is accepted from any app, because it is what restricts what a user is shown rather than something that identifies them. Unrecognised keys are refused rather than ignored. Authentication: publishable key (X-API-Key: pk_live_* / pk_test_*).
+    /// GATED KEYS. email, firstName, lastName, mobile, phoneNumber, postcode, postalCode, latitude and longitude are stored ONLY for an app whose audience is declared adults_only (store-rated 18+). gender is stored only when the user may be personalized: a known adult in any app not declared child_directed, or a user of unknown age in an app declared adults_only or not_child_directed, when the app has not turned personalization off, and only as female, male or undisclosed (any other gender value is dropped). Otherwise these keys are dropped and the rest of the write is stored; the call does not fail. latitude and longitude are used only to match geofenced (local) offers, never for ranking or analytics. `age` is NOT gated: it is accepted from any app, because it restricts what a user is shown rather than identifying them. Unrecognised keys are refused with 400 rather than ignored. Authentication: publishable key (X-API-Key: pk_live_* / pk_test_*).
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/users/attributes`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/users/attributes/post`.
@@ -495,7 +504,7 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// Simulate a conversion postback for the Halcyon Stream campaign. Unauthenticated; hard-scoped to the demo campaign at the service layer.
+    /// Simulate a conversion postback for the Halcyon Stream campaign. Unauthenticated; hard-scoped to the demo campaign at the service layer. Any other transaction answers 404, the same as an unknown id.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/test/conversions/complete`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/test/conversions/complete/post`.
@@ -610,7 +619,7 @@ extension APIProtocol {
     internal func post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem(
         path: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem.Input.Path,
         headers: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem.Input.Headers = .init(),
-        body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem.Input.Body? = nil
+        body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem.Input.Body
     ) async throws -> Operations.post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem.Output {
         try await post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem(Operations.post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem.Input(
             path: path,
@@ -646,13 +655,28 @@ extension APIProtocol {
             headers: headers
         ))
     }
+    /// Server-to-server only (HMAC; the signature covers the query string). Returns the link that sends this user back to an unfinished offer, or `claimUrl: null` with a `reason`. 404 unless the claim belongs to an app in your project (and, when `userId` is sent, that user owns it); a claim of an erased user is always 404, and a test key sees only claims made in a development environment. Leaving out `userId` skips the ownership check, so sending the link to the right user is up to you; a claim made before identify() keeps its pre-identify owner, so omit `userId` to reach it.
+    ///
+    /// - Remark: HTTP `GET /publisher/sdk/v1/transactions/{transactionId}/claim-url`.
+    /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/claim-url/get`.
+    internal func get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url(
+        path: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Input.Path,
+        query: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Input.Query = .init(),
+        headers: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Input.Headers
+    ) async throws -> Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output {
+        try await get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Input(
+            path: path,
+            query: query,
+            headers: headers
+        ))
+    }
     /// Ingest analytics events (single or batch). Validates with Zod and enqueues to Kafka.
     ///
     /// - Remark: HTTP `POST /v1/events`.
     /// - Remark: Generated from `#/paths//v1/events/post`.
     internal func post_sol_v1_sol_events(
         headers: Operations.post_sol_v1_sol_events.Input.Headers = .init(),
-        body: Operations.post_sol_v1_sol_events.Input.Body? = nil
+        body: Operations.post_sol_v1_sol_events.Input.Body
     ) async throws -> Operations.post_sol_v1_sol_events.Output {
         try await post_sol_v1_sol_events(Operations.post_sol_v1_sol_events.Input(
             headers: headers,
@@ -2087,7 +2111,7 @@ internal enum Operations {
                 internal struct jsonPayload: Codable, Hashable, Sendable {
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/userId`.
                     internal var userId: Swift.String
-                    /// Optional user attributes for offer selection
+                    /// Optional user attributes for offer selection, plus the device and consent signals /offers/message takes (gpc, adPersonalizationOptOut and personalization are search only). A refusal signal turns off personalization for the request: the serve log's user scope and local-area offers. Signals are never targeting attributes.
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes`.
                     internal struct attributesPayload: Codable, Hashable, Sendable {
@@ -2115,25 +2139,25 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/countryCode`.
                         internal var countryCode: Swift.String?
-                        /// Decimal degrees as string (e.g., "37.7749")
+                        /// Decimal degrees as string (e.g., "37.7749"). Used only to match geofenced (local) offers.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/latitude`.
                         internal var latitude: Swift.String?
-                        /// Decimal degrees as string (e.g., "-122.4194")
+                        /// Decimal degrees as string (e.g., "-122.4194"). Used only to match geofenced (local) offers.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/longitude`.
                         internal var longitude: Swift.String?
-                        /// Whole years, as an integer. If you hold only a RANGE, send its LOWEST end: "13-17" is sent as 13. Under 18 restricts this request to offers rated for that age, with no per-user personalisation. Used for this request only and never stored. Lower than an age stored through /users/attributes, it wins; higher, the stored one does. A fraction is rounded down, also as a decimal string ("17.9" is 17), a whole-number string is read as its number, and a range string as its lowest end ("13-17" is 13, "65+" is 65); any other value is ignored, never a 400.
+                        /// Whole years, as an integer. If you hold only a RANGE, send its LOWEST end: "13-17" is sent as 13. Under 13 returns no offers. 13 to 17 restricts this request to offers rated 13 or below, with no per-user personalisation. Some offers, such as prescription medicine offers, need a known age: with no age here or stored, they are not returned. Used for this request and never stored on the user. When the user is 18 or over, the app is not child-directed and the request carries no opt-out of personalisation, Encore keeps the age in whole years in its serve log for this request and deletes it on a data-subject erasure request; otherwise it is never stored or logged. Lower than an age stored through /users/attributes, it wins; higher, the stored one does. A fraction is rounded down, also as a decimal string ("17.9" is 17), a whole-number string is read as its number, and a range string as its lowest end ("13-17" is 13, "65+" is 65); any other value is treated as an unknown age, never a 400.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/age`.
                         internal var age: Swift.Int?
-                        /// Deprecated: send age instead. A YYYY-MM-DD date, or an ISO 8601 date-time with a zone, is turned into an age for this request only, then discarded; never stored or logged. If age is also sent, the younger of the two is used. An unreadable date is ignored, never a 400.
+                        /// Deprecated: send age instead. A YYYY-MM-DD date, or an ISO 8601 date-time with a zone, is turned into an age for this request, then discarded: the date is never stored or logged, and the age follows the rules for age. If age is also sent, the younger of the two is used. An unreadable date is ignored, never a 400.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/dateOfBirth`.
                         internal var dateOfBirth: Swift.String?
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/gender`.
                         internal var gender: Swift.String?
-                        /// BCP 47 language tag; only the language subtag is used for creative locale resolution, and only when the app has that language enabled. Falls back to Accept-Language, then the app default locale.
+                        /// BCP 47 language tag; only the language subtag is used for creative locale resolution (ars and arb as ar, cmn as zh; a Traditional Chinese tag never matches zh, which is Simplified), and only when the app has that language enabled. Falls back to Accept-Language, then the app default locale.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/language`.
                         internal var language: Swift.String?
@@ -2169,6 +2193,442 @@ internal enum Operations {
                         }
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/custom`.
                         internal var custom: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.customPayload?
+                        /// Device OS version, e.g. '14' or '17.5.1'. Optional; a malformed value is ignored.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/osVersion`.
+                        internal var osVersion: Swift.String?
+                        /// The END DEVICE's user agent, not the caller's. On the API lane the publisher's server calls us, so the header we see is theirs. Optional; a malformed value is ignored.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/userAgent`.
+                        internal var userAgent: Swift.String?
+                        /// Device advertising id, unhashed: IDFA on iOS, GAID/GPID on Android. Optional, and accepted only from an app whose `deviceIdentifiersMode` is enabled and which is not declared for children or likely used by them; ignored otherwise. Must be a UUID; an all-zero id reads as absent.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/advertisingId`.
+                        internal var advertisingId: Swift.String?
+                        /// True when the user has limited ad tracking. Accepts OpenRTB's 0/1 integer too. A consent signal, not a device attribute. Optional; a malformed value counts as true.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/limitAdTracking`.
+                        internal struct limitAdTrackingPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/limitAdTracking/value1`.
+                            internal var value1: Swift.Bool?
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/limitAdTracking/value2`.
+                            internal var value2: Swift.Double?
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/limitAdTracking/value3`.
+                            internal var value3: Swift.Double?
+                            /// Creates a new `limitAdTrackingPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            ///   - value2:
+                            ///   - value3:
+                            internal init(
+                                value1: Swift.Bool? = nil,
+                                value2: Swift.Double? = nil,
+                                value3: Swift.Double? = nil
+                            ) {
+                                self.value1 = value1
+                                self.value2 = value2
+                                self.value3 = value3
+                            }
+                            internal init(from decoder: any Decoder) throws {
+                                var errors: [any Error] = []
+                                do {
+                                    self.value1 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                do {
+                                    self.value2 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                do {
+                                    self.value3 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                try Swift.DecodingError.verifyAtLeastOneSchemaIsNotNil(
+                                    [
+                                        self.value1,
+                                        self.value2,
+                                        self.value3
+                                    ],
+                                    type: Self.self,
+                                    codingPath: decoder.codingPath,
+                                    errors: errors
+                                )
+                            }
+                            internal func encode(to encoder: any Encoder) throws {
+                                try encoder.encodeFirstNonNilValueToSingleValueContainer([
+                                    self.value1,
+                                    self.value2,
+                                    self.value3
+                                ])
+                            }
+                        }
+                        /// True when the user has limited ad tracking. Accepts OpenRTB's 0/1 integer too. A consent signal, not a device attribute. Optional; a malformed value counts as true.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/limitAdTracking`.
+                        internal var limitAdTracking: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.limitAdTrackingPayload?
+                        /// OpenRTB `device.dnt`. A consent signal like `limitAdTracking`, and equally underivable. Accepts 0/1 too. Optional; a malformed value counts as true.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/doNotTrack`.
+                        internal struct doNotTrackPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/doNotTrack/value1`.
+                            internal var value1: Swift.Bool?
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/doNotTrack/value2`.
+                            internal var value2: Swift.Double?
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/doNotTrack/value3`.
+                            internal var value3: Swift.Double?
+                            /// Creates a new `doNotTrackPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            ///   - value2:
+                            ///   - value3:
+                            internal init(
+                                value1: Swift.Bool? = nil,
+                                value2: Swift.Double? = nil,
+                                value3: Swift.Double? = nil
+                            ) {
+                                self.value1 = value1
+                                self.value2 = value2
+                                self.value3 = value3
+                            }
+                            internal init(from decoder: any Decoder) throws {
+                                var errors: [any Error] = []
+                                do {
+                                    self.value1 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                do {
+                                    self.value2 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                do {
+                                    self.value3 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                try Swift.DecodingError.verifyAtLeastOneSchemaIsNotNil(
+                                    [
+                                        self.value1,
+                                        self.value2,
+                                        self.value3
+                                    ],
+                                    type: Self.self,
+                                    codingPath: decoder.codingPath,
+                                    errors: errors
+                                )
+                            }
+                            internal func encode(to encoder: any Encoder) throws {
+                                try encoder.encodeFirstNonNilValueToSingleValueContainer([
+                                    self.value1,
+                                    self.value2,
+                                    self.value3
+                                ])
+                            }
+                        }
+                        /// OpenRTB `device.dnt`. A consent signal like `limitAdTracking`, and equally underivable. Accepts 0/1 too. Optional; a malformed value counts as true.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/doNotTrack`.
+                        internal var doNotTrack: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.doNotTrackPayload?
+                        /// Public IPv4 or IPv6 address of the END DEVICE, never your server's. Same gate as `advertisingId`. Optional; a malformed, private or reserved address is ignored.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/deviceIp`.
+                        internal var deviceIp: Swift.String?
+                        /// OpenRTB `regs.gdpr`: true when GDPR applies to this user. Accepts 0/1 too. Optional; a malformed value counts as true.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/gdprApplies`.
+                        internal struct gdprAppliesPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/gdprApplies/value1`.
+                            internal var value1: Swift.Bool?
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/gdprApplies/value2`.
+                            internal var value2: Swift.Double?
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/gdprApplies/value3`.
+                            internal var value3: Swift.Double?
+                            /// Creates a new `gdprAppliesPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            ///   - value2:
+                            ///   - value3:
+                            internal init(
+                                value1: Swift.Bool? = nil,
+                                value2: Swift.Double? = nil,
+                                value3: Swift.Double? = nil
+                            ) {
+                                self.value1 = value1
+                                self.value2 = value2
+                                self.value3 = value3
+                            }
+                            internal init(from decoder: any Decoder) throws {
+                                var errors: [any Error] = []
+                                do {
+                                    self.value1 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                do {
+                                    self.value2 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                do {
+                                    self.value3 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                try Swift.DecodingError.verifyAtLeastOneSchemaIsNotNil(
+                                    [
+                                        self.value1,
+                                        self.value2,
+                                        self.value3
+                                    ],
+                                    type: Self.self,
+                                    codingPath: decoder.codingPath,
+                                    errors: errors
+                                )
+                            }
+                            internal func encode(to encoder: any Encoder) throws {
+                                try encoder.encodeFirstNonNilValueToSingleValueContainer([
+                                    self.value1,
+                                    self.value2,
+                                    self.value3
+                                ])
+                            }
+                        }
+                        /// OpenRTB `regs.gdpr`: true when GDPR applies to this user. Accepts 0/1 too. Optional; a malformed value counts as true.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/gdprApplies`.
+                        internal var gdprApplies: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.gdprAppliesPayload?
+                        /// IAB TCF consent string from your consent tool, forwarded as `user.consent`. Optional; a malformed value is ignored.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/consentString`.
+                        internal var consentString: Swift.String?
+                        /// IAB Global Privacy Platform string, forwarded as `regs.gpp`. Optional; a malformed value counts as an opt-out.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/gpp`.
+                        internal var gpp: Swift.String?
+                        /// GPP section ids in force, forwarded as `regs.gpp_sid`. Optional; a malformed value counts as an opt-out.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/gppSid`.
+                        internal var gppSid: [Swift.Int]?
+                        /// IAB US Privacy string, e.g. '1YNN', forwarded as `regs.us_privacy`. Optional; a malformed value counts as an opt-out.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/usPrivacy`.
+                        internal var usPrivacy: Swift.String?
+                        /// Web: `navigator.globalPrivacyControl`. True refuses personalized ranking for this request. Optional; a malformed value counts as true.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/gpc`.
+                        internal struct gpcPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/gpc/value1`.
+                            internal var value1: Swift.Bool?
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/gpc/value2`.
+                            internal var value2: Swift.Double?
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/gpc/value3`.
+                            internal var value3: Swift.Double?
+                            /// Creates a new `gpcPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            ///   - value2:
+                            ///   - value3:
+                            internal init(
+                                value1: Swift.Bool? = nil,
+                                value2: Swift.Double? = nil,
+                                value3: Swift.Double? = nil
+                            ) {
+                                self.value1 = value1
+                                self.value2 = value2
+                                self.value3 = value3
+                            }
+                            internal init(from decoder: any Decoder) throws {
+                                var errors: [any Error] = []
+                                do {
+                                    self.value1 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                do {
+                                    self.value2 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                do {
+                                    self.value3 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                try Swift.DecodingError.verifyAtLeastOneSchemaIsNotNil(
+                                    [
+                                        self.value1,
+                                        self.value2,
+                                        self.value3
+                                    ],
+                                    type: Self.self,
+                                    codingPath: decoder.codingPath,
+                                    errors: errors
+                                )
+                            }
+                            internal func encode(to encoder: any Encoder) throws {
+                                try encoder.encodeFirstNonNilValueToSingleValueContainer([
+                                    self.value1,
+                                    self.value2,
+                                    self.value3
+                                ])
+                            }
+                        }
+                        /// Web: `navigator.globalPrivacyControl`. True refuses personalized ranking for this request. Optional; a malformed value counts as true.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/gpc`.
+                        internal var gpc: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.gpcPayload?
+                        /// Android: the user's ads personalization opt-out. True refuses personalized ranking. Optional; a malformed value counts as true.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/adPersonalizationOptOut`.
+                        internal struct adPersonalizationOptOutPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/adPersonalizationOptOut/value1`.
+                            internal var value1: Swift.Bool?
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/adPersonalizationOptOut/value2`.
+                            internal var value2: Swift.Double?
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/adPersonalizationOptOut/value3`.
+                            internal var value3: Swift.Double?
+                            /// Creates a new `adPersonalizationOptOutPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            ///   - value2:
+                            ///   - value3:
+                            internal init(
+                                value1: Swift.Bool? = nil,
+                                value2: Swift.Double? = nil,
+                                value3: Swift.Double? = nil
+                            ) {
+                                self.value1 = value1
+                                self.value2 = value2
+                                self.value3 = value3
+                            }
+                            internal init(from decoder: any Decoder) throws {
+                                var errors: [any Error] = []
+                                do {
+                                    self.value1 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                do {
+                                    self.value2 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                do {
+                                    self.value3 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                try Swift.DecodingError.verifyAtLeastOneSchemaIsNotNil(
+                                    [
+                                        self.value1,
+                                        self.value2,
+                                        self.value3
+                                    ],
+                                    type: Self.self,
+                                    codingPath: decoder.codingPath,
+                                    errors: errors
+                                )
+                            }
+                            internal func encode(to encoder: any Encoder) throws {
+                                try encoder.encodeFirstNonNilValueToSingleValueContainer([
+                                    self.value1,
+                                    self.value2,
+                                    self.value3
+                                ])
+                            }
+                        }
+                        /// Android: the user's ads personalization opt-out. True refuses personalized ranking. Optional; a malformed value counts as true.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/adPersonalizationOptOut`.
+                        internal var adPersonalizationOptOut: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.adPersonalizationOptOutPayload?
+                        /// The app's own personalization switch (`Encore.setPersonalization`). False refuses personalized ranking. Optional; a malformed value counts as false.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/personalization`.
+                        internal struct personalizationPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/personalization/value1`.
+                            internal var value1: Swift.Bool?
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/personalization/value2`.
+                            internal var value2: Swift.Double?
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/personalization/value3`.
+                            internal var value3: Swift.Double?
+                            /// Creates a new `personalizationPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            ///   - value2:
+                            ///   - value3:
+                            internal init(
+                                value1: Swift.Bool? = nil,
+                                value2: Swift.Double? = nil,
+                                value3: Swift.Double? = nil
+                            ) {
+                                self.value1 = value1
+                                self.value2 = value2
+                                self.value3 = value3
+                            }
+                            internal init(from decoder: any Decoder) throws {
+                                var errors: [any Error] = []
+                                do {
+                                    self.value1 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                do {
+                                    self.value2 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                do {
+                                    self.value3 = try decoder.decodeFromSingleValueContainer()
+                                } catch {
+                                    errors.append(error)
+                                }
+                                try Swift.DecodingError.verifyAtLeastOneSchemaIsNotNil(
+                                    [
+                                        self.value1,
+                                        self.value2,
+                                        self.value3
+                                    ],
+                                    type: Self.self,
+                                    codingPath: decoder.codingPath,
+                                    errors: errors
+                                )
+                            }
+                            internal func encode(to encoder: any Encoder) throws {
+                                try encoder.encodeFirstNonNilValueToSingleValueContainer([
+                                    self.value1,
+                                    self.value2,
+                                    self.value3
+                                ])
+                            }
+                        }
+                        /// The app's own personalization switch (`Encore.setPersonalization`). False refuses personalized ranking. Optional; a malformed value counts as false.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/personalization`.
+                        internal var personalization: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.personalizationPayload?
+                        /// iOS: the App Tracking Transparency status. Logged for measurement only; it never changes ranking or personalization. Optional; an unknown value is dropped.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/attStatus`.
+                        internal enum attStatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case not_determined = "not_determined"
+                            case restricted = "restricted"
+                            case denied = "denied"
+                            case authorized = "authorized"
+                            case unknown = "unknown"
+                        }
+                        /// iOS: the App Tracking Transparency status. Logged for measurement only; it never changes ranking or personalization. Optional; an unknown value is dropped.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes/attStatus`.
+                        internal var attStatus: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.attStatusPayload?
                         /// Creates a new `attributesPayload`.
                         ///
                         /// - Parameters:
@@ -2183,12 +2643,12 @@ internal enum Operations {
                         ///   - state:
                         ///   - region:
                         ///   - countryCode: ISO 3166-1 alpha-2 country code (e.g., "US", "GB", "CA").
-                        ///   - latitude: Decimal degrees as string (e.g., "37.7749")
-                        ///   - longitude: Decimal degrees as string (e.g., "-122.4194")
-                        ///   - age: Whole years, as an integer. If you hold only a RANGE, send its LOWEST end: "13-17" is sent as 13. Under 18 restricts this request to offers rated for that age, with no per-user personalisation. Used for this request only and never stored. Lower than an age stored through /users/attributes, it wins; higher, the stored one does. A fraction is rounded down, also as a decimal string ("17.9" is 17), a whole-number string is read as its number, and a range string as its lowest end ("13-17" is 13, "65+" is 65); any other value is ignored, never a 400.
-                        ///   - dateOfBirth: Deprecated: send age instead. A YYYY-MM-DD date, or an ISO 8601 date-time with a zone, is turned into an age for this request only, then discarded; never stored or logged. If age is also sent, the younger of the two is used. An unreadable date is ignored, never a 400.
+                        ///   - latitude: Decimal degrees as string (e.g., "37.7749"). Used only to match geofenced (local) offers.
+                        ///   - longitude: Decimal degrees as string (e.g., "-122.4194"). Used only to match geofenced (local) offers.
+                        ///   - age: Whole years, as an integer. If you hold only a RANGE, send its LOWEST end: "13-17" is sent as 13. Under 13 returns no offers. 13 to 17 restricts this request to offers rated 13 or below, with no per-user personalisation. Some offers, such as prescription medicine offers, need a known age: with no age here or stored, they are not returned. Used for this request and never stored on the user. When the user is 18 or over, the app is not child-directed and the request carries no opt-out of personalisation, Encore keeps the age in whole years in its serve log for this request and deletes it on a data-subject erasure request; otherwise it is never stored or logged. Lower than an age stored through /users/attributes, it wins; higher, the stored one does. A fraction is rounded down, also as a decimal string ("17.9" is 17), a whole-number string is read as its number, and a range string as its lowest end ("13-17" is 13, "65+" is 65); any other value is treated as an unknown age, never a 400.
+                        ///   - dateOfBirth: Deprecated: send age instead. A YYYY-MM-DD date, or an ISO 8601 date-time with a zone, is turned into an age for this request, then discarded: the date is never stored or logged, and the age follows the rules for age. If age is also sent, the younger of the two is used. An unreadable date is ignored, never a 400.
                         ///   - gender:
-                        ///   - language: BCP 47 language tag; only the language subtag is used for creative locale resolution, and only when the app has that language enabled. Falls back to Accept-Language, then the app default locale.
+                        ///   - language: BCP 47 language tag; only the language subtag is used for creative locale resolution (ars and arb as ar, cmn as zh; a Traditional Chinese tag never matches zh, which is Simplified), and only when the app has that language enabled. Falls back to Accept-Language, then the app default locale.
                         ///   - subscriptionTier:
                         ///   - monthsSubscribed:
                         ///   - billingCycle:
@@ -2196,6 +2656,21 @@ internal enum Operations {
                         ///   - lastActiveDate:
                         ///   - totalSessions:
                         ///   - custom:
+                        ///   - osVersion: Device OS version, e.g. '14' or '17.5.1'. Optional; a malformed value is ignored.
+                        ///   - userAgent: The END DEVICE's user agent, not the caller's. On the API lane the publisher's server calls us, so the header we see is theirs. Optional; a malformed value is ignored.
+                        ///   - advertisingId: Device advertising id, unhashed: IDFA on iOS, GAID/GPID on Android. Optional, and accepted only from an app whose `deviceIdentifiersMode` is enabled and which is not declared for children or likely used by them; ignored otherwise. Must be a UUID; an all-zero id reads as absent.
+                        ///   - limitAdTracking: True when the user has limited ad tracking. Accepts OpenRTB's 0/1 integer too. A consent signal, not a device attribute. Optional; a malformed value counts as true.
+                        ///   - doNotTrack: OpenRTB `device.dnt`. A consent signal like `limitAdTracking`, and equally underivable. Accepts 0/1 too. Optional; a malformed value counts as true.
+                        ///   - deviceIp: Public IPv4 or IPv6 address of the END DEVICE, never your server's. Same gate as `advertisingId`. Optional; a malformed, private or reserved address is ignored.
+                        ///   - gdprApplies: OpenRTB `regs.gdpr`: true when GDPR applies to this user. Accepts 0/1 too. Optional; a malformed value counts as true.
+                        ///   - consentString: IAB TCF consent string from your consent tool, forwarded as `user.consent`. Optional; a malformed value is ignored.
+                        ///   - gpp: IAB Global Privacy Platform string, forwarded as `regs.gpp`. Optional; a malformed value counts as an opt-out.
+                        ///   - gppSid: GPP section ids in force, forwarded as `regs.gpp_sid`. Optional; a malformed value counts as an opt-out.
+                        ///   - usPrivacy: IAB US Privacy string, e.g. '1YNN', forwarded as `regs.us_privacy`. Optional; a malformed value counts as an opt-out.
+                        ///   - gpc: Web: `navigator.globalPrivacyControl`. True refuses personalized ranking for this request. Optional; a malformed value counts as true.
+                        ///   - adPersonalizationOptOut: Android: the user's ads personalization opt-out. True refuses personalized ranking. Optional; a malformed value counts as true.
+                        ///   - personalization: The app's own personalization switch (`Encore.setPersonalization`). False refuses personalized ranking. Optional; a malformed value counts as false.
+                        ///   - attStatus: iOS: the App Tracking Transparency status. Logged for measurement only; it never changes ranking or personalization. Optional; an unknown value is dropped.
                         internal init(
                             email: Swift.String? = nil,
                             firstName: Swift.String? = nil,
@@ -2220,7 +2695,22 @@ internal enum Operations {
                             lastPaymentAmount: Swift.String? = nil,
                             lastActiveDate: Swift.String? = nil,
                             totalSessions: Swift.String? = nil,
-                            custom: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.customPayload? = nil
+                            custom: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.customPayload? = nil,
+                            osVersion: Swift.String? = nil,
+                            userAgent: Swift.String? = nil,
+                            advertisingId: Swift.String? = nil,
+                            limitAdTracking: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.limitAdTrackingPayload? = nil,
+                            doNotTrack: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.doNotTrackPayload? = nil,
+                            deviceIp: Swift.String? = nil,
+                            gdprApplies: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.gdprAppliesPayload? = nil,
+                            consentString: Swift.String? = nil,
+                            gpp: Swift.String? = nil,
+                            gppSid: [Swift.Int]? = nil,
+                            usPrivacy: Swift.String? = nil,
+                            gpc: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.gpcPayload? = nil,
+                            adPersonalizationOptOut: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.adPersonalizationOptOutPayload? = nil,
+                            personalization: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.personalizationPayload? = nil,
+                            attStatus: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload.attStatusPayload? = nil
                         ) {
                             self.email = email
                             self.firstName = firstName
@@ -2246,6 +2736,21 @@ internal enum Operations {
                             self.lastActiveDate = lastActiveDate
                             self.totalSessions = totalSessions
                             self.custom = custom
+                            self.osVersion = osVersion
+                            self.userAgent = userAgent
+                            self.advertisingId = advertisingId
+                            self.limitAdTracking = limitAdTracking
+                            self.doNotTrack = doNotTrack
+                            self.deviceIp = deviceIp
+                            self.gdprApplies = gdprApplies
+                            self.consentString = consentString
+                            self.gpp = gpp
+                            self.gppSid = gppSid
+                            self.usPrivacy = usPrivacy
+                            self.gpc = gpc
+                            self.adPersonalizationOptOut = adPersonalizationOptOut
+                            self.personalization = personalization
+                            self.attStatus = attStatus
                         }
                         internal enum CodingKeys: String, CodingKey {
                             case email
@@ -2272,9 +2777,24 @@ internal enum Operations {
                             case lastActiveDate
                             case totalSessions
                             case custom
+                            case osVersion
+                            case userAgent
+                            case advertisingId
+                            case limitAdTracking
+                            case doNotTrack
+                            case deviceIp
+                            case gdprApplies
+                            case consentString
+                            case gpp
+                            case gppSid
+                            case usPrivacy
+                            case gpc
+                            case adPersonalizationOptOut
+                            case personalization
+                            case attStatus
                         }
                     }
-                    /// Optional user attributes for offer selection
+                    /// Optional user attributes for offer selection, plus the device and consent signals /offers/message takes (gpc, adPersonalizationOptOut and personalization are search only). A refusal signal turns off personalization for the request: the serve log's user scope and local-area offers. Signals are never targeting attributes.
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/attributes`.
                     internal var attributes: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.attributesPayload?
@@ -2310,7 +2830,7 @@ internal enum Operations {
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/variantId`.
                     internal var variantId: Swift.String?
-                    /// Publisher-defined surface label for where the offer is shown (e.g. 'paywall', 'onboarding', 'settings'). Stamped onto the sdk_offer_requested event so publisher analytics can break the funnel out by placement. An Encore admin can also configure a per-placement offer rule for an app, in which case this label SELECTS and ORDERS the offers returned for that placement; with no rule configured, which is the default for every app, it stays analytics-only and changes nothing about what is served. Max 64 chars. SDKs may send their own auto-generated `placement_<8 hex>` id when the publisher supplied none — that is expected and is folded into the '(unlabeled)' bucket at read time; do NOT substitute '(unlabeled)' or an empty string yourself.
+                    /// Publisher-defined surface label for where the offer is shown (e.g. 'paywall', 'onboarding', 'settings'). Stamped onto the sdk_offer_requested event so publisher analytics can break the funnel out by placement. An Encore admin can also configure a per-placement offer rule for an app, in which case this label SELECTS and ORDERS the offers returned for that placement; with no rule configured, which is the default for every app, the rule changes nothing about what is served. A placement the publisher marks publisher-rewarded (it pays its own reward there) drops offers whose advertiser forbids rewarded traffic, and any advertisers Encore blocks on that placement; fewer offers can come back. An SDK that shows its cached launch list there skips this filter unless the label is in GET /config ruledPlacements. Max 64 chars. SDKs may send their own auto-generated `placement_<8 hex>` id when the publisher supplied none — that is expected and is folded into the '(unlabeled)' bucket at read time; do NOT substitute '(unlabeled)' or an empty string yourself. Must not contain personal data such as names, email addresses, phone numbers or user ids: the label is stored on the analytics events it is stamped on, and on Encore's ranking log, which leaves out a value that looks like an email address, a phone number or the user's own id unless the app configures that label (a placement rule, or advertisers blocked on that placement).
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/placementId`.
                     internal var placementId: Swift.String?
@@ -2333,7 +2853,7 @@ internal enum Operations {
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/publisherRewardDailyLimit`.
                     internal var publisherRewardDailyLimit: Swift.Int?
-                    /// Why the client is searching. `purpose: "prefetch"` marks a search the SDK runs before any sheet is shown (a GiftsButton or ClaimReminder checking that offers exist). Its result may later back the sheet the user opens with a tap, so it is a served request like any other, not an impression. It is stamped as purpose on sdk_offer_requested so a report can split these out. Any other value is ignored, never a 400. Serving is identical either way.
+                    /// Why the client is searching: prefetch, warm, show or rank; it sets the serve log's serve_kind. `purpose: "prefetch"` marks a search the SDK runs before any sheet is shown (a GiftsButton or ClaimReminder checking that offers exist). Its result may later back the sheet the user opens with a tap, so it is a served request like any other, not an impression. It is stamped as purpose on sdk_offer_requested so a report can split these out. Any other value is ignored, never a 400. Serving is identical either way.
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/purpose`.
                     internal var purpose: Swift.String?
@@ -2345,15 +2865,360 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/activity`.
                         internal var activity: Swift.String?
+                        /// The moment the app is serving at (ADR-028). Optional.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/moment`.
+                        internal struct momentPayload: Codable, Hashable, Sendable {
+                            /// Why the app is showing offers now.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/moment/event`.
+                            internal enum eventPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case streak = "streak"
+                                case milestone = "milestone"
+                                case lapse = "lapse"
+                                case paywall_abandon = "paywall_abandon"
+                                case purchase = "purchase"
+                                case action = "action"
+                                case custom = "custom"
+                            }
+                            /// Why the app is showing offers now.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/moment/event`.
+                            internal var event: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.momentPayload.eventPayload?
+                            /// The moment's value in its own unit: a count for streak, milestone, paywall_abandon and action, days for lapse, the amount for purchase. Absent when there is none.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/moment/value`.
+                            internal var value: Swift.Double?
+                            /// The action or custom moment's name. Normalized to a lowercase snake token of at most 32 characters (photoSaved is photo_saved).
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/moment/label`.
+                            internal var label: Swift.String?
+                            /// ISO 4217 code of a purchase amount. The server converts the amount to USD; a purchase with no known currency logs no value.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/moment/currency`.
+                            internal var currency: Swift.String?
+                            /// Creates a new `momentPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - event: Why the app is showing offers now.
+                            ///   - value: The moment's value in its own unit: a count for streak, milestone, paywall_abandon and action, days for lapse, the amount for purchase. Absent when there is none.
+                            ///   - label: The action or custom moment's name. Normalized to a lowercase snake token of at most 32 characters (photoSaved is photo_saved).
+                            ///   - currency: ISO 4217 code of a purchase amount. The server converts the amount to USD; a purchase with no known currency logs no value.
+                            internal init(
+                                event: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.momentPayload.eventPayload? = nil,
+                                value: Swift.Double? = nil,
+                                label: Swift.String? = nil,
+                                currency: Swift.String? = nil
+                            ) {
+                                self.event = event
+                                self.value = value
+                                self.label = label
+                                self.currency = currency
+                            }
+                            internal enum CodingKeys: String, CodingKey {
+                                case event
+                                case value
+                                case label
+                                case currency
+                            }
+                        }
+                        /// The moment the app is serving at (ADR-028). Optional.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/moment`.
+                        internal var moment: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.momentPayload?
+                        /// user when an Encore component tap or an app trigger opened the sheet. Absent otherwise.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/initiation`.
+                        internal enum initiationPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case user = "user"
+                            case app = "app"
+                        }
+                        /// user when an Encore component tap or an app trigger opened the sheet. Absent otherwise.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/initiation`.
+                        internal var initiation: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.initiationPayload?
+                        /// The placement's own fields (ADR-039).
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/placement`.
+                        internal struct placementPayload: Codable, Hashable, Sendable {
+                            /// Where the placement sits in the app. Optional: the app sets it in code on its own placements; Encore components report their own.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/placement/location`.
+                            internal enum locationPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case home = "home"
+                                case settings = "settings"
+                                case results = "results"
+                                case in_flow = "in_flow"
+                                case notification = "notification"
+                                case email = "email"
+                                case custom = "custom"
+                            }
+                            /// Where the placement sits in the app. Optional: the app sets it in code on its own placements; Encore components report their own.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/placement/location`.
+                            internal var location: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.placementPayload.locationPayload?
+                            /// How the offers are drawn. Filled by the SDK.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/placement/surface`.
+                            internal enum surfacePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case full_sheet = "full_sheet"
+                                case modal = "modal"
+                                case embedded = "embedded"
+                                case banner = "banner"
+                            }
+                            /// How the offers are drawn. Filled by the SDK.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/placement/surface`.
+                            internal var surface: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.placementPayload.surfacePayload?
+                            /// How long the placement stays on screen. Filled by the SDK.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/placement/persistence`.
+                            internal enum persistencePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case until_dismissed = "until_dismissed"
+                                case timed = "timed"
+                                case persistent = "persistent"
+                            }
+                            /// How long the placement stays on screen. Filled by the SDK.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/placement/persistence`.
+                            internal var persistence: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.placementPayload.persistencePayload?
+                            /// Who rendered it: encore or app. Filled by the SDK.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/placement/author`.
+                            internal enum authorPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case encore = "encore"
+                                case app = "app"
+                            }
+                            /// Who rendered it: encore or app. Filled by the SDK.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/placement/author`.
+                            internal var author: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.placementPayload.authorPayload?
+                            /// Creates a new `placementPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - location: Where the placement sits in the app. Optional: the app sets it in code on its own placements; Encore components report their own.
+                            ///   - surface: How the offers are drawn. Filled by the SDK.
+                            ///   - persistence: How long the placement stays on screen. Filled by the SDK.
+                            ///   - author: Who rendered it: encore or app. Filled by the SDK.
+                            internal init(
+                                location: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.placementPayload.locationPayload? = nil,
+                                surface: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.placementPayload.surfacePayload? = nil,
+                                persistence: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.placementPayload.persistencePayload? = nil,
+                                author: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.placementPayload.authorPayload? = nil
+                            ) {
+                                self.location = location
+                                self.surface = surface
+                                self.persistence = persistence
+                                self.author = author
+                            }
+                            internal enum CodingKeys: String, CodingKey {
+                                case location
+                                case surface
+                                case persistence
+                                case author
+                            }
+                        }
+                        /// The placement's own fields (ADR-039).
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/placement`.
+                        internal var placement: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.placementPayload?
+                        /// The trigger that opened the placement, when there was one.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/trigger`.
+                        internal struct triggerPayload: Codable, Hashable, Sendable {
+                            /// embedded: the launcher sits inside a screen that shows other content. standalone: the launcher is the whole UI that appears. Values from SDKs before 2.7.0 (button, banner, full_sheet, modal) read as embedded.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/trigger/surface`.
+                            internal enum surfacePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case embedded = "embedded"
+                                case standalone = "standalone"
+                                case button = "button"
+                                case banner = "banner"
+                                case full_sheet = "full_sheet"
+                                case modal = "modal"
+                            }
+                            /// embedded: the launcher sits inside a screen that shows other content. standalone: the launcher is the whole UI that appears. Values from SDKs before 2.7.0 (button, banner, full_sheet, modal) read as embedded.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/trigger/surface`.
+                            internal var surface: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.triggerPayload.surfacePayload?
+                            /// Who rendered it: encore or app. Filled by the SDK.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/trigger/author`.
+                            internal enum authorPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case encore = "encore"
+                                case app = "app"
+                            }
+                            /// Who rendered it: encore or app. Filled by the SDK.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/trigger/author`.
+                            internal var author: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.triggerPayload.authorPayload?
+                            /// The Encore component that triggered the serve. Normalized to a token of at most 64 characters.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/trigger/componentId`.
+                            internal var componentId: Swift.String?
+                            /// Creates a new `triggerPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - surface: embedded: the launcher sits inside a screen that shows other content. standalone: the launcher is the whole UI that appears. Values from SDKs before 2.7.0 (button, banner, full_sheet, modal) read as embedded.
+                            ///   - author: Who rendered it: encore or app. Filled by the SDK.
+                            ///   - componentId: The Encore component that triggered the serve. Normalized to a token of at most 64 characters.
+                            internal init(
+                                surface: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.triggerPayload.surfacePayload? = nil,
+                                author: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.triggerPayload.authorPayload? = nil,
+                                componentId: Swift.String? = nil
+                            ) {
+                                self.surface = surface
+                                self.author = author
+                                self.componentId = componentId
+                            }
+                            internal enum CodingKeys: String, CodingKey {
+                                case surface
+                                case author
+                                case componentId
+                            }
+                        }
+                        /// The trigger that opened the placement, when there was one.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/trigger`.
+                        internal var trigger: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.triggerPayload?
+                        /// Device fields the SDK reads automatically.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/device`.
+                        internal struct devicePayload: Codable, Hashable, Sendable {
+                            /// Hardware model code (hw.machine on iOS, Build.MODEL on Android).
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/device/model`.
+                            internal var model: Swift.String?
+                            /// Device form factor: phone, tablet or desktop. The OS version rides attributes.osVersion.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/device/type`.
+                            internal enum _typePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case phone = "phone"
+                                case tablet = "tablet"
+                                case desktop = "desktop"
+                            }
+                            /// Device form factor: phone, tablet or desktop. The OS version rides attributes.osVersion.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/device/type`.
+                            internal var _type: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.devicePayload._typePayload?
+                            /// Network type the device is on.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/device/connectionType`.
+                            internal enum connectionTypePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case wifi = "wifi"
+                                case cellular = "cellular"
+                                case ethernet = "ethernet"
+                                case other = "other"
+                                case none = "none"
+                            }
+                            /// Network type the device is on.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/device/connectionType`.
+                            internal var connectionType: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.devicePayload.connectionTypePayload?
+                            /// True when the device is in low power mode.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/device/lowPowerMode`.
+                            internal var lowPowerMode: Swift.Bool?
+                            /// Round trip of the SDK's previous search request, in milliseconds.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/device/networkRttMs`.
+                            internal var networkRttMs: Swift.Int?
+                            /// Creates a new `devicePayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - model: Hardware model code (hw.machine on iOS, Build.MODEL on Android).
+                            ///   - _type: Device form factor: phone, tablet or desktop. The OS version rides attributes.osVersion.
+                            ///   - connectionType: Network type the device is on.
+                            ///   - lowPowerMode: True when the device is in low power mode.
+                            ///   - networkRttMs: Round trip of the SDK's previous search request, in milliseconds.
+                            internal init(
+                                model: Swift.String? = nil,
+                                _type: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.devicePayload._typePayload? = nil,
+                                connectionType: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.devicePayload.connectionTypePayload? = nil,
+                                lowPowerMode: Swift.Bool? = nil,
+                                networkRttMs: Swift.Int? = nil
+                            ) {
+                                self.model = model
+                                self._type = _type
+                                self.connectionType = connectionType
+                                self.lowPowerMode = lowPowerMode
+                                self.networkRttMs = networkRttMs
+                            }
+                            internal enum CodingKeys: String, CodingKey {
+                                case model
+                                case _type = "type"
+                                case connectionType
+                                case lowPowerMode
+                                case networkRttMs
+                            }
+                        }
+                        /// Device fields the SDK reads automatically.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/device`.
+                        internal var device: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.devicePayload?
+                        /// IANA time zone of the device, e.g. America/New_York.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/timeZone`.
+                        internal var timeZone: Swift.String?
+                        /// The host app's version.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/appVersion`.
+                        internal var appVersion: Swift.String?
+                        /// Time from the previous serve's response to its first offer drawn, in milliseconds.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/offersRenderMs`.
+                        internal var offersRenderMs: Swift.Int?
+                        /// Which copy the sheet's headline used (R28 g): sdk_override, config or template. Normalized to a lowercase snake token of at most 32 characters.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/requestBody/json/context/headlineCopySource`.
+                        internal var headlineCopySource: Swift.String?
                         /// Creates a new `contextPayload`.
                         ///
                         /// - Parameters:
                         ///   - activity: Request-scoped activity the user is engaged in at serve time (what the surface is being used for, not a persisted user property). Recognized values: laundry, vending, car_wash, air_vacuum, amusement. Any other value is accepted and recorded on serve analytics, so unrecognized activities show up in reporting rather than failing the request. Does not change which offers are served today.
-                        internal init(activity: Swift.String? = nil) {
+                        ///   - moment: The moment the app is serving at (ADR-028). Optional.
+                        ///   - initiation: user when an Encore component tap or an app trigger opened the sheet. Absent otherwise.
+                        ///   - placement: The placement's own fields (ADR-039).
+                        ///   - trigger: The trigger that opened the placement, when there was one.
+                        ///   - device: Device fields the SDK reads automatically.
+                        ///   - timeZone: IANA time zone of the device, e.g. America/New_York.
+                        ///   - appVersion: The host app's version.
+                        ///   - offersRenderMs: Time from the previous serve's response to its first offer drawn, in milliseconds.
+                        ///   - headlineCopySource: Which copy the sheet's headline used (R28 g): sdk_override, config or template. Normalized to a lowercase snake token of at most 32 characters.
+                        internal init(
+                            activity: Swift.String? = nil,
+                            moment: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.momentPayload? = nil,
+                            initiation: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.initiationPayload? = nil,
+                            placement: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.placementPayload? = nil,
+                            trigger: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.triggerPayload? = nil,
+                            device: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Input.Body.jsonPayload.contextPayload.devicePayload? = nil,
+                            timeZone: Swift.String? = nil,
+                            appVersion: Swift.String? = nil,
+                            offersRenderMs: Swift.Int? = nil,
+                            headlineCopySource: Swift.String? = nil
+                        ) {
                             self.activity = activity
+                            self.moment = moment
+                            self.initiation = initiation
+                            self.placement = placement
+                            self.trigger = trigger
+                            self.device = device
+                            self.timeZone = timeZone
+                            self.appVersion = appVersion
+                            self.offersRenderMs = offersRenderMs
+                            self.headlineCopySource = headlineCopySource
                         }
                         internal enum CodingKeys: String, CodingKey {
                             case activity
+                            case moment
+                            case initiation
+                            case placement
+                            case trigger
+                            case device
+                            case timeZone
+                            case appVersion
+                            case offersRenderMs
+                            case headlineCopySource
                         }
                     }
                     /// Request-scoped serving context. Unknown keys are ignored.
@@ -2364,18 +3229,18 @@ internal enum Operations {
                     ///
                     /// - Parameters:
                     ///   - userId:
-                    ///   - attributes: Optional user attributes for offer selection
+                    ///   - attributes: Optional user attributes for offer selection, plus the device and consent signals /offers/message takes (gpc, adPersonalizationOptOut and personalization are search only). A refusal signal turns off personalization for the request: the serve log's user scope and local-area offers. Signals are never targeting attributes.
                     ///   - limit: Number of campaigns to fetch (default: 10)
                     ///   - offset: Pagination offset (default: 0)
                     ///   - requestId: Session ID for deterministic pagination - if not provided, server will generate one
                     ///   - sdkVersion: SDK version in semver format (e.g., "1.2.3")
                     ///   - platform: Client platform: android, ios, or web
                     ///   - variantId: SDUI variant ID from frontend config fetch. If provided, filters creatives by variant assignment. If not provided, no variant filtering is applied.
-                    ///   - placementId: Publisher-defined surface label for where the offer is shown (e.g. 'paywall', 'onboarding', 'settings'). Stamped onto the sdk_offer_requested event so publisher analytics can break the funnel out by placement. An Encore admin can also configure a per-placement offer rule for an app, in which case this label SELECTS and ORDERS the offers returned for that placement; with no rule configured, which is the default for every app, it stays analytics-only and changes nothing about what is served. Max 64 chars. SDKs may send their own auto-generated `placement_<8 hex>` id when the publisher supplied none — that is expected and is folded into the '(unlabeled)' bucket at read time; do NOT substitute '(unlabeled)' or an empty string yourself.
+                    ///   - placementId: Publisher-defined surface label for where the offer is shown (e.g. 'paywall', 'onboarding', 'settings'). Stamped onto the sdk_offer_requested event so publisher analytics can break the funnel out by placement. An Encore admin can also configure a per-placement offer rule for an app, in which case this label SELECTS and ORDERS the offers returned for that placement; with no rule configured, which is the default for every app, the rule changes nothing about what is served. A placement the publisher marks publisher-rewarded (it pays its own reward there) drops offers whose advertiser forbids rewarded traffic, and any advertisers Encore blocks on that placement; fewer offers can come back. An SDK that shows its cached launch list there skips this filter unless the label is in GET /config ruledPlacements. Max 64 chars. SDKs may send their own auto-generated `placement_<8 hex>` id when the publisher supplied none — that is expected and is folded into the '(unlabeled)' bucket at read time; do NOT substitute '(unlabeled)' or an empty string yourself. Must not contain personal data such as names, email addresses, phone numbers or user ids: the label is stored on the analytics events it is stamped on, and on Encore's ranking log, which leaves out a value that looks like an email address, a phone number or the user's own id unless the app configures that label (a placement rule, or advertisers blocked on that placement).
                     ///   - useCase: Which Encore surface is being filled. Ignored while OFFERS_SEARCH_RESOLVES_SURFACE is off. With it on and no variantId, the server resolves the variant for this use case (and the placementId pin) as GET /config does; a sent variantId always wins. Absent or unrecognised: today's behaviour (churn-intervention). Never a 400.
                     ///   - maxPostbackTimeMs: Strict unlock mode: only include campaigns whose postback latency is less than or equal to this value (in milliseconds). Omit for no filtering. Bounded 1000..120000.
                     ///   - publisherRewardDailyLimit: Send only when this placement carries the app's own prize for a reward-for-trying Yes: the app's daily prize limit from its SDK configuration (PublisherRewardPolicy), clamped server-side to 1..10. The response then carries publisherRewardPromise. Omit it and nothing changes.
-                    ///   - purpose: Why the client is searching. `purpose: "prefetch"` marks a search the SDK runs before any sheet is shown (a GiftsButton or ClaimReminder checking that offers exist). Its result may later back the sheet the user opens with a tap, so it is a served request like any other, not an impression. It is stamped as purpose on sdk_offer_requested so a report can split these out. Any other value is ignored, never a 400. Serving is identical either way.
+                    ///   - purpose: Why the client is searching: prefetch, warm, show or rank; it sets the serve log's serve_kind. `purpose: "prefetch"` marks a search the SDK runs before any sheet is shown (a GiftsButton or ClaimReminder checking that offers exist). Its result may later back the sheet the user opens with a tap, so it is a served request like any other, not an impression. It is stamped as purpose on sdk_offer_requested so a report can split these out. Any other value is ignored, never a 400. Serving is identical either way.
                     ///   - context: Request-scoped serving context. Unknown keys are ignored.
                     internal init(
                         userId: Swift.String,
@@ -2516,10 +3381,6 @@ internal enum Operations {
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/200/content/json/offersPayload/expectedDomain`.
                             internal var expectedDomain: Swift.String?
-                            /// Internal campaign notes
-                            ///
-                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/200/content/json/offersPayload/notes`.
-                            internal var notes: Swift.String?
                             /// Publisher-facing notes about this offer
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/200/content/json/offersPayload/publisherNotes`.
@@ -3290,6 +4151,10 @@ internal enum Operations {
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/200/content/json/offersPayload/rewardConfirmationTime`.
                             internal var rewardConfirmationTime: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Output.Ok.Body.jsonPayload.offersPayloadPayload.rewardConfirmationTimePayload?
+                            /// When true, this user already answered Yes on the reward-for-trying question for this offer and has not completed it. The offer is still served (only a completed offer is withheld), but a second Yes never earns the app's prize again, so promise none on it. Absent or false otherwise.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/200/content/json/offersPayload/selfReported`.
+                            internal var selfReported: Swift.Bool?
                             /// Campaign claim-URL query parameters, keys verbatim (e.g. {"af_rid":"TRANSACTION_ID"}); equals the served creative's whenever one exists. Always pair it with the offer's destinationUrl, never with a creative's, and never build a claim URL from an absent or empty value. Absent from servers that predate it; null means the campaign has none.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/200/content/json/offersPayload/trackingParameters`.
@@ -3405,7 +4270,6 @@ internal enum Operations {
                             ///   - status:
                             ///   - linkStatus: Current validation status of the destination URL
                             ///   - expectedDomain: Expected domain of the destination URL
-                            ///   - notes: Internal campaign notes
                             ///   - publisherNotes: Publisher-facing notes about this offer
                             ///   - priority:
                             ///   - defaultCatalog: When true, this campaign is auto-granted to every newly created app. Independent of priority (which controls ranking order only).
@@ -3428,6 +4292,7 @@ internal enum Operations {
                             ///   - categoryDisplayName: `category` in the response locale, for display only. Group and filter on `category`, which stays English. Null when `category` is null. /offers/search only.
                             ///   - categoryGroupDisplayName: `categoryGroup` in the response locale, for display only. Group on `categoryGroup`, which stays English. /offers/search only.
                             ///   - rewardConfirmationTime: Estimated time from the user tapping this offer to the reward being confirmed, from recent real conversions (on demo offers, from the demo advertiser's configured behavior instead). Half confirm within medianSeconds, 9 in 10 within p90Seconds. Not a guarantee: to show a wait, use p90Seconds. Null when there is no current estimate (too few recent conversions, data more than 7 days old, or an offer that does not confirm through the advertiser); say nothing about timing then.
+                            ///   - selfReported: When true, this user already answered Yes on the reward-for-trying question for this offer and has not completed it. The offer is still served (only a completed offer is withheld), but a second Yes never earns the app's prize again, so promise none on it. Absent or false otherwise.
                             ///   - trackingParameters: Campaign claim-URL query parameters, keys verbatim (e.g. {"af_rid":"TRANSACTION_ID"}); equals the served creative's whenever one exists. Always pair it with the offer's destinationUrl, never with a creative's, and never build a claim URL from an absent or empty value. Absent from servers that predate it; null means the campaign has none.
                             ///   - ctaText: Campaign call-to-action text. Absent from servers that predate it; null means the campaign has none.
                             ///   - description: Campaign description, localized like creatives. Absent from servers that predate it; null means the campaign has none.
@@ -3451,7 +4316,6 @@ internal enum Operations {
                                 status: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Output.Ok.Body.jsonPayload.offersPayloadPayload.statusPayload,
                                 linkStatus: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Output.Ok.Body.jsonPayload.offersPayloadPayload.linkStatusPayload,
                                 expectedDomain: Swift.String? = nil,
-                                notes: Swift.String? = nil,
                                 publisherNotes: Swift.String? = nil,
                                 priority: Swift.Int? = nil,
                                 defaultCatalog: Swift.Bool,
@@ -3474,6 +4338,7 @@ internal enum Operations {
                                 categoryDisplayName: Swift.String? = nil,
                                 categoryGroupDisplayName: Swift.String? = nil,
                                 rewardConfirmationTime: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Output.Ok.Body.jsonPayload.offersPayloadPayload.rewardConfirmationTimePayload? = nil,
+                                selfReported: Swift.Bool? = nil,
                                 trackingParameters: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Output.Ok.Body.jsonPayload.offersPayloadPayload.trackingParametersPayload? = nil,
                                 ctaText: Swift.String? = nil,
                                 description: Swift.String? = nil,
@@ -3497,7 +4362,6 @@ internal enum Operations {
                                 self.status = status
                                 self.linkStatus = linkStatus
                                 self.expectedDomain = expectedDomain
-                                self.notes = notes
                                 self.publisherNotes = publisherNotes
                                 self.priority = priority
                                 self.defaultCatalog = defaultCatalog
@@ -3520,6 +4384,7 @@ internal enum Operations {
                                 self.categoryDisplayName = categoryDisplayName
                                 self.categoryGroupDisplayName = categoryGroupDisplayName
                                 self.rewardConfirmationTime = rewardConfirmationTime
+                                self.selfReported = selfReported
                                 self.trackingParameters = trackingParameters
                                 self.ctaText = ctaText
                                 self.description = description
@@ -3544,7 +4409,6 @@ internal enum Operations {
                                 case status
                                 case linkStatus
                                 case expectedDomain
-                                case notes
                                 case publisherNotes
                                 case priority
                                 case defaultCatalog
@@ -3567,6 +4431,7 @@ internal enum Operations {
                                 case categoryDisplayName
                                 case categoryGroupDisplayName
                                 case rewardConfirmationTime
+                                case selfReported
                                 case trackingParameters
                                 case ctaText
                                 case description
@@ -3641,7 +4506,7 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/200/content/json/locale`.
                         internal var locale: Swift.String?
-                        /// Whether this user is still under the app's daily prize limit (publisherRewardDailyLimit, rolling 24 hours). What counts depends on publisherRewardMode. on_yes (or no mode): prizes granted on a reward-for-trying Yes. on_verified: this user's verified completions that carried a reward, by when they verified; a Yes never grants and never counts, and the reward arrives on the offer_completed webhook. Present only when the request sent publisherRewardDailyLimit. Offers this user already completed or said Yes to are never served, so this answers the daily limit only. Absent (an older backend, or no limit sent) means no promise. Not a grant: in on_yes the self-report's granted answer is final.
+                        /// Whether this user is still under the app's daily prize limit (publisherRewardDailyLimit, rolling 24 hours). What counts depends on publisherRewardMode. on_yes (or no mode): prizes granted on a reward-for-trying Yes. on_verified: this user's verified completions that carried a reward, by when they verified; a Yes never grants and never counts, and the reward arrives on the offer_completed webhook. Present only when the request sent publisherRewardDailyLimit. Offers this user already completed are never served. An offer this user already said Yes to is served with selfReported true and never earns again, whatever this says. Absent (an older backend, or no limit sent) means no promise. Not a grant: in on_yes the self-report's granted answer is final.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/200/content/json/publisherRewardPromise`.
                         internal var publisherRewardPromise: Swift.Bool?
@@ -3654,7 +4519,7 @@ internal enum Operations {
                         ///   - offers:
                         ///   - metadata:
                         ///   - locale: Resolved locale served in this response (language-only, e.g. 'es'). Absent on pre-localization responses.
-                        ///   - publisherRewardPromise: Whether this user is still under the app's daily prize limit (publisherRewardDailyLimit, rolling 24 hours). What counts depends on publisherRewardMode. on_yes (or no mode): prizes granted on a reward-for-trying Yes. on_verified: this user's verified completions that carried a reward, by when they verified; a Yes never grants and never counts, and the reward arrives on the offer_completed webhook. Present only when the request sent publisherRewardDailyLimit. Offers this user already completed or said Yes to are never served, so this answers the daily limit only. Absent (an older backend, or no limit sent) means no promise. Not a grant: in on_yes the self-report's granted answer is final.
+                        ///   - publisherRewardPromise: Whether this user is still under the app's daily prize limit (publisherRewardDailyLimit, rolling 24 hours). What counts depends on publisherRewardMode. on_yes (or no mode): prizes granted on a reward-for-trying Yes. on_verified: this user's verified completions that carried a reward, by when they verified; a Yes never grants and never counts, and the reward arrives on the offer_completed webhook. Present only when the request sent publisherRewardDailyLimit. Offers this user already completed are never served. An offer this user already said Yes to is served with selfReported true and never earns again, whatever this says. Absent (an older backend, or no limit sent) means no promise. Not a grant: in on_yes the self-report's granted answer is final.
                         ///   - error:
                         internal init(
                             success: Swift.Bool,
@@ -3974,6 +4839,88 @@ internal enum Operations {
                     }
                 }
             }
+            internal struct TooManyRequests: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/429/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/429/content/json`.
+                    internal struct jsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/429/content/json/error`.
+                        internal var error: Swift.String
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/429/content/json/details`.
+                        internal var details: OpenAPIRuntime.OpenAPIValueContainer?
+                        /// Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/429/content/json/code`.
+                        internal var code: Swift.String?
+                        /// Creates a new `jsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - error:
+                        ///   - details:
+                        ///   - code: Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        internal init(
+                            error: Swift.String,
+                            details: OpenAPIRuntime.OpenAPIValueContainer? = nil,
+                            code: Swift.String? = nil
+                        ) {
+                            self.error = error
+                            self.details = details
+                            self.code = code
+                        }
+                        internal enum CodingKeys: String, CodingKey {
+                            case error
+                            case details
+                            case code
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/429/content/application\/json`.
+                    case json(Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Output.TooManyRequests.Body.jsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Output.TooManyRequests.Body.jsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Output.TooManyRequests.Body
+                /// Creates a new `TooManyRequests`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                internal init(body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Output.TooManyRequests.Body) {
+                    self.body = body
+                }
+            }
+            /// Default Response
+            ///
+            /// - Remark: Generated from `#/paths//publisher/sdk/v1/offers/search/post/responses/429`.
+            ///
+            /// HTTP response code: `429 tooManyRequests`.
+            case tooManyRequests(Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Output.TooManyRequests)
+            /// The associated value of the enum case if `self` is `.tooManyRequests`.
+            ///
+            /// - Throws: An error if `self` is not `.tooManyRequests`.
+            /// - SeeAlso: `.tooManyRequests`.
+            internal var tooManyRequests: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_search.Output.TooManyRequests {
+                get throws {
+                    switch self {
+                    case let .tooManyRequests(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "tooManyRequests",
+                            response: self
+                        )
+                    }
+                }
+            }
             internal struct InternalServerError: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/search/POST/responses/500/content`.
                 internal enum Body: Sendable, Hashable {
@@ -4087,7 +5034,7 @@ internal enum Operations {
             }
         }
     }
-    /// Rebrokering catalog: the full set of offers your app may serve to a given end user, to render on your own surface. Two hard, server-enforced filters always apply: entitlement (your app's opt-outs + whitelist) and geo (offers not redeemable in the end user's country are dropped: non-redeemable offers are never returned). Serve path requires `userId` (a stable end-user identifier) and geo (`countryCode`, or the end user's IP forwarded via X-Forwarded-For); missing either is a 400. On the serve path, offers this end user already completed (a confirmed conversion, or a Yes they reported through an Encore SDK) are left out. Each returned creative carries a tokenized `clickUrl`: route the end user there on tap and it records an attributed transaction (bound to your app, the offer, the creative, and the userId) then 302s to the advertiser. Filter to your curated offer IDs and order CLIENT-SIDE, falling back to other returned offers so your surface is never empty (the server does not narrow to your picks). Set `includeAllRegions: true` for config-time discovery of your full addressable inventory (skips geo, needs no userId, returns no clickUrls; each offer carries targetCountries); not for display. Authentication: publishable key (X-API-Key: pk_live_* / pk_test_*).
+    /// Rebrokering catalog: the full set of offers your app may serve to a given end user, to render on your own surface. Two hard, server-enforced filters always apply: entitlement (your app's opt-outs + whitelist) and geo (offers not redeemable in the end user's country are dropped: non-redeemable offers are never returned). Serve path requires `userId` (a stable end-user identifier) and geo (`countryCode`, or the end user's IP forwarded via X-Forwarded-For); missing either is a 400. On the serve path, the end user's stored age (set through the user attributes route) also applies: under 13 returns no offers, 13 to 17 gets offers rated 13 or below, and with no stored age an offer that needs a known age (such as a prescription medicine offer) is not returned. With `includeAllRegions: true` no end user is served, so that known-age rule does not apply. On the serve path, offers this end user already completed (a brand-confirmed conversion, theirs or carried over at identify) are left out. An offer they only said Yes to through an Encore SDK is still returned. Each returned creative carries a tokenized `clickUrl`: route the end user there on tap and it records an attributed transaction (bound to your app, the offer, the creative, and the userId) then 302s to the advertiser. Filter to your curated offer IDs and order CLIENT-SIDE, falling back to other returned offers so your surface is never empty (the server does not narrow to your picks). Set `includeAllRegions: true` for config-time discovery of your full addressable inventory (skips geo, needs no userId, returns no clickUrls; each offer carries targetCountries); not for display. Authentication: publishable key (X-API-Key: pk_live_* / pk_test_*).
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/offers/catalog`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/offers/catalog/post`.
@@ -4134,11 +5081,11 @@ internal enum Operations {
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/catalog/POST/requestBody/json/platform`.
                     internal var platform: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Input.Body.jsonPayload.platformPayload?
-                    /// Optional publisher-defined label for the surface this offer is shown on (e.g. 'cancel_flow', 'home_feed', 'post_purchase'). Stamped onto the impression AND onto the click it produces, so publisher analytics can break the funnel out by placement. Normalised server-side: a blank value is treated as absent, anything longer than 64 characters is TRUNCATED rather than rejected, and the stored label NEVER carries leading or trailing whitespace, including after truncation, so ' my label ' and 'my label' are always one placement and can never show up as two rows. Case IS significant: 'Cancel_Flow' and 'cancel_flow' are different placements. Omit it and this traffic groups under '(unlabeled)', the same bucket as an SDK integration that supplies no placement. A per-placement offer rule NEVER applies here. `/offers/catalog` returns inventory rather than a served set, so a rule configured for this label does not select or order what comes back. Scope an inventory pull on your own filters, never on a rule.
+                    /// Optional publisher-defined label for the surface this offer is shown on (e.g. 'cancel_flow', 'home_feed', 'post_purchase'). Stamped onto the impression AND onto the click it produces, so publisher analytics can break the funnel out by placement. Normalised server-side: a blank value is treated as absent, anything longer than 64 characters is TRUNCATED rather than rejected, and the stored label NEVER carries leading or trailing whitespace, including after truncation, so ' my label ' and 'my label' are always one placement and can never show up as two rows. Case IS significant: 'Cancel_Flow' and 'cancel_flow' are different placements. Omit it and this traffic groups under '(unlabeled)', the same bucket as an SDK integration that supplies no placement. Must not contain personal data such as names, email addresses, phone numbers or user ids: the label is stored on the analytics events it is stamped on. A per-placement offer rule NEVER applies here. `/offers/catalog` returns inventory rather than a served set, so a rule configured for this label does not select or order what comes back. Scope an inventory pull on your own filters, never on a rule. A placement the publisher marks publisher-rewarded (it pays its own reward there) drops offers whose advertiser forbids rewarded traffic, and any advertisers Encore blocks on that placement; fewer offers can come back.
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/catalog/POST/requestBody/json/placementId`.
                     internal var placementId: Swift.String?
-                    /// Optional BCP 47 language tag (e.g. "es", "pt-BR"), from the host's language override. Wins over Accept-Language; only the language subtag is used (nb is served as no; iw, in, ji, jw as he, id, yi, jv), and only when the app has it enabled, else Accept-Language, then the app default. A tag the SDKs would refuse (malformed, underscores, or an extended language subtag such as zh-yue-HK) is 400 with details.code INVALID_LANGUAGE.
+                    /// Optional BCP 47 language tag (e.g. "es", "pt-BR"), from the host's language override. Wins over Accept-Language; only the language subtag is used (nb is served as no; iw, in, ji, jw as he, id, yi, jv; ars and arb as ar; cmn as zh), and only when the app has it enabled, else Accept-Language, then the app default. A Traditional Chinese tag (Hant script, or TW, HK or MO with no Hans script) never matches zh, which is Simplified. A tag the SDKs would refuse (malformed, underscores, or an extended language subtag such as zh-yue-HK) is 400 with details.code INVALID_LANGUAGE.
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/catalog/POST/requestBody/json/language`.
                     internal var language: Swift.String?
@@ -4154,6 +5101,10 @@ internal enum Operations {
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/catalog/POST/requestBody/json/offset`.
                     internal var offset: Swift.Int?
+                    /// Opt in to offers whose campaign has no ad creative. Default false: you only get offers with a creative, as before. When true, such an offer still has a headline, an image and a click link: on /offers/feed and /offers/message its imageUrl is the offer hero image, else the campaign logo, else the advertiser logo (a logo is often square, not a banner), additionalImages is empty, and title is the offer title or else the perk. On /offers/catalog it has creatives: [] and, on the serve path, its own offer-level clickUrl.
+                    ///
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/catalog/POST/requestBody/json/includeOffersWithoutImage`.
+                    internal var includeOffersWithoutImage: Swift.Bool?
                     /// Creates a new `jsonPayload`.
                     ///
                     /// - Parameters:
@@ -4161,11 +5112,12 @@ internal enum Operations {
                     ///   - clientId: Optional identifier for the operator/sub-publisher on whose behalf offers are shown. Carried through as an analytics dimension. Defaults to userId when omitted.
                     ///   - countryCode: ISO 3166-1 alpha-2 country code of the END USER the offers will be shown to (e.g. "US", "GB"). Provides the geography signal for geo-filtering. Resolution: this value → client IP (X-Forwarded-For aware) → (rejected if neither resolves). Send it when calling server-to-server without forwarding the end user's IP; omit it when the end user (or a proxy forwarding their IP) is the caller. Ignored when includeAllRegions is true.
                     ///   - platform: Optional device family of the END USER the offers will be shown to (enum; any other value is rejected with 400). Analytics dimension only (platform on the serve event); never 'api'.
-                    ///   - placementId: Optional publisher-defined label for the surface this offer is shown on (e.g. 'cancel_flow', 'home_feed', 'post_purchase'). Stamped onto the impression AND onto the click it produces, so publisher analytics can break the funnel out by placement. Normalised server-side: a blank value is treated as absent, anything longer than 64 characters is TRUNCATED rather than rejected, and the stored label NEVER carries leading or trailing whitespace, including after truncation, so ' my label ' and 'my label' are always one placement and can never show up as two rows. Case IS significant: 'Cancel_Flow' and 'cancel_flow' are different placements. Omit it and this traffic groups under '(unlabeled)', the same bucket as an SDK integration that supplies no placement. A per-placement offer rule NEVER applies here. `/offers/catalog` returns inventory rather than a served set, so a rule configured for this label does not select or order what comes back. Scope an inventory pull on your own filters, never on a rule.
-                    ///   - language: Optional BCP 47 language tag (e.g. "es", "pt-BR"), from the host's language override. Wins over Accept-Language; only the language subtag is used (nb is served as no; iw, in, ji, jw as he, id, yi, jv), and only when the app has it enabled, else Accept-Language, then the app default. A tag the SDKs would refuse (malformed, underscores, or an extended language subtag such as zh-yue-HK) is 400 with details.code INVALID_LANGUAGE.
+                    ///   - placementId: Optional publisher-defined label for the surface this offer is shown on (e.g. 'cancel_flow', 'home_feed', 'post_purchase'). Stamped onto the impression AND onto the click it produces, so publisher analytics can break the funnel out by placement. Normalised server-side: a blank value is treated as absent, anything longer than 64 characters is TRUNCATED rather than rejected, and the stored label NEVER carries leading or trailing whitespace, including after truncation, so ' my label ' and 'my label' are always one placement and can never show up as two rows. Case IS significant: 'Cancel_Flow' and 'cancel_flow' are different placements. Omit it and this traffic groups under '(unlabeled)', the same bucket as an SDK integration that supplies no placement. Must not contain personal data such as names, email addresses, phone numbers or user ids: the label is stored on the analytics events it is stamped on. A per-placement offer rule NEVER applies here. `/offers/catalog` returns inventory rather than a served set, so a rule configured for this label does not select or order what comes back. Scope an inventory pull on your own filters, never on a rule. A placement the publisher marks publisher-rewarded (it pays its own reward there) drops offers whose advertiser forbids rewarded traffic, and any advertisers Encore blocks on that placement; fewer offers can come back.
+                    ///   - language: Optional BCP 47 language tag (e.g. "es", "pt-BR"), from the host's language override. Wins over Accept-Language; only the language subtag is used (nb is served as no; iw, in, ji, jw as he, id, yi, jv; ars and arb as ar; cmn as zh), and only when the app has it enabled, else Accept-Language, then the app default. A Traditional Chinese tag (Hant script, or TW, HK or MO with no Hans script) never matches zh, which is Simplified. A tag the SDKs would refuse (malformed, underscores, or an extended language subtag such as zh-yue-HK) is 400 with details.code INVALID_LANGUAGE.
                     ///   - includeAllRegions: CONFIG-TIME ONLY. When true, skips geo-filtering and returns the full addressable inventory for your app (entitlement still applies), with each offer's targetCountries — use this to build your curation. Do NOT use for offers displayed to an end user; those must come from a geo-scoped request (countryCode or forwarded IP). When true, no geography signal is required and countryCode is ignored.
                     ///   - limit: Optional page size (1..100). OMIT to return ALL eligible offers (the default) — catalogs are small enough that you normally take the whole set and curate client-side. Provide only if you want to page (with offset).
                     ///   - offset: Pagination offset (default 0). Only meaningful together with limit.
+                    ///   - includeOffersWithoutImage: Opt in to offers whose campaign has no ad creative. Default false: you only get offers with a creative, as before. When true, such an offer still has a headline, an image and a click link: on /offers/feed and /offers/message its imageUrl is the offer hero image, else the campaign logo, else the advertiser logo (a logo is often square, not a banner), additionalImages is empty, and title is the offer title or else the perk. On /offers/catalog it has creatives: [] and, on the serve path, its own offer-level clickUrl.
                     internal init(
                         userId: Swift.String? = nil,
                         clientId: Swift.String? = nil,
@@ -4175,7 +5127,8 @@ internal enum Operations {
                         language: Swift.String? = nil,
                         includeAllRegions: Swift.Bool? = nil,
                         limit: Swift.Int? = nil,
-                        offset: Swift.Int? = nil
+                        offset: Swift.Int? = nil,
+                        includeOffersWithoutImage: Swift.Bool? = nil
                     ) {
                         self.userId = userId
                         self.clientId = clientId
@@ -4186,6 +5139,7 @@ internal enum Operations {
                         self.includeAllRegions = includeAllRegions
                         self.limit = limit
                         self.offset = offset
+                        self.includeOffersWithoutImage = includeOffersWithoutImage
                     }
                     internal enum CodingKeys: String, CodingKey {
                         case userId
@@ -4197,12 +5151,13 @@ internal enum Operations {
                         case includeAllRegions
                         case limit
                         case offset
+                        case includeOffersWithoutImage
                     }
                 }
                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/catalog/POST/requestBody/content/application\/json`.
                 case json(Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Input.Body.jsonPayload)
             }
-            internal var body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Input.Body?
+            internal var body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Input.Body
             /// Creates a new `Input`.
             ///
             /// - Parameters:
@@ -4210,7 +5165,7 @@ internal enum Operations {
             ///   - body:
             internal init(
                 headers: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Input.Headers = .init(),
-                body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Input.Body? = nil
+                body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Input.Body
             ) {
                 self.headers = headers
                 self.body = body
@@ -4507,6 +5462,22 @@ internal enum Operations {
                             internal typealias creativesPayload = [Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Output.Ok.Body.jsonPayload.offersPayloadPayload.creativesPayloadPayload]
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/catalog/POST/responses/200/content/json/offersPayload/creatives`.
                             internal var creatives: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Output.Ok.Body.jsonPayload.offersPayloadPayload.creativesPayload?
+                            /// Offer-level headline, or null when the offer has none (creatives carry their own).
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/catalog/POST/responses/200/content/json/offersPayload/title`.
+                            internal var title: Swift.String?
+                            /// Offer-level description, or null when the offer has none.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/catalog/POST/responses/200/content/json/offersPayload/description`.
+                            internal var description: Swift.String?
+                            /// Fixed presentation image for gift reward surfaces. Null or absent: use the creative primaryImageUrl.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/catalog/POST/responses/200/content/json/offersPayload/heroImageUrl`.
+                            internal var heroImageUrl: Swift.String?
+                            /// Tokenized click URL for an offer served with no creative (creatives is empty; only with includeOffersWithoutImage). Use it exactly like a creative's clickUrl. Absent when the offer has creatives, and when includeAllRegions is set.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/catalog/POST/responses/200/content/json/offersPayload/clickUrl`.
+                            internal var clickUrl: Swift.String?
                             /// Creates a new `offersPayloadPayload`.
                             ///
                             /// - Parameters:
@@ -4523,6 +5494,10 @@ internal enum Operations {
                             ///   - rewardConfirmationTime: Estimated time from the user tapping this offer to the reward being confirmed, from recent real conversions (on demo offers, from the demo advertiser's configured behavior instead). Half confirm within medianSeconds, 9 in 10 within p90Seconds. Not a guarantee: to show a wait, use p90Seconds. Null when there is no current estimate (too few recent conversions, data more than 7 days old, or an offer that does not confirm through the advertiser); say nothing about timing then.
                             ///   - organization:
                             ///   - creatives:
+                            ///   - title: Offer-level headline, or null when the offer has none (creatives carry their own).
+                            ///   - description: Offer-level description, or null when the offer has none.
+                            ///   - heroImageUrl: Fixed presentation image for gift reward surfaces. Null or absent: use the creative primaryImageUrl.
+                            ///   - clickUrl: Tokenized click URL for an offer served with no creative (creatives is empty; only with includeOffersWithoutImage). Use it exactly like a creative's clickUrl. Absent when the offer has creatives, and when includeAllRegions is set.
                             internal init(
                                 id: Swift.String,
                                 name: Swift.String,
@@ -4536,7 +5511,11 @@ internal enum Operations {
                                 displayProperties: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Output.Ok.Body.jsonPayload.offersPayloadPayload.displayPropertiesPayload? = nil,
                                 rewardConfirmationTime: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Output.Ok.Body.jsonPayload.offersPayloadPayload.rewardConfirmationTimePayload? = nil,
                                 organization: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Output.Ok.Body.jsonPayload.offersPayloadPayload.organizationPayload? = nil,
-                                creatives: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Output.Ok.Body.jsonPayload.offersPayloadPayload.creativesPayload? = nil
+                                creatives: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_catalog.Output.Ok.Body.jsonPayload.offersPayloadPayload.creativesPayload? = nil,
+                                title: Swift.String? = nil,
+                                description: Swift.String? = nil,
+                                heroImageUrl: Swift.String? = nil,
+                                clickUrl: Swift.String? = nil
                             ) {
                                 self.id = id
                                 self.name = name
@@ -4551,6 +5530,10 @@ internal enum Operations {
                                 self.rewardConfirmationTime = rewardConfirmationTime
                                 self.organization = organization
                                 self.creatives = creatives
+                                self.title = title
+                                self.description = description
+                                self.heroImageUrl = heroImageUrl
+                                self.clickUrl = clickUrl
                             }
                             internal enum CodingKeys: String, CodingKey {
                                 case id
@@ -4566,6 +5549,10 @@ internal enum Operations {
                                 case rewardConfirmationTime
                                 case organization
                                 case creatives
+                                case title
+                                case description
+                                case heroImageUrl
+                                case clickUrl
                             }
                         }
                         /// Offers this app is entitled to and (unless includeAllRegions) that are redeemable in the resolved end-user country, each with the default (control-variant) active creatives — never experiment-reserved ones. On serve responses each creative carries a `clickUrl` for attribution. Filter to your curated IDs and order client-side; fall back within this set so your surface is never empty.
@@ -5002,7 +5989,7 @@ internal enum Operations {
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/requestBody/json/chatId`.
                     internal var chatId: Swift.String
-                    /// Targeting attributes — countryCode and language are required; platform is optional (omit for a platform='api' app to receive all offers untrimmed).
+                    /// Targeting attributes. countryCode and language are required; send platform whenever you know the end user's device (a platform='api' app that omits it gets one offer picked with no platform trimming).
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/requestBody/json/attributes`.
                     internal struct attributesPayload: Codable, Hashable, Sendable {
@@ -5010,11 +5997,11 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/requestBody/json/attributes/countryCode`.
                         internal var countryCode: Swift.String
-                        /// BCP 47 language tag; only the language subtag is used for creative locale resolution, and only when the app has that language enabled. Falls back to Accept-Language, then the app default locale.
+                        /// BCP 47 language tag; only the language subtag is used for creative locale resolution (ars and arb as ar, cmn as zh; a Traditional Chinese tag never matches zh, which is Simplified), and only when the app has that language enabled. Falls back to Accept-Language, then the app default locale.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/requestBody/json/attributes/language`.
                         internal var language: Swift.String
-                        /// Recipient's device platform — drives creative compatibility filtering. Optional: omit for a platform='api' app to receive all eligible offers untrimmed; device-SDK apps always send it. 'api' is not a valid value here.
+                        /// Recipient's device platform; it drives creative compatibility filtering. Send it whenever you know the end user's device, so they only get offers that run there and the impression is recorded under that platform. Omit it only when the device is unknown: a platform='api' app then gets offers picked with no platform trimming. Device-SDK apps always send it. 'api' is not a valid value here.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/requestBody/json/attributes/platform`.
                         internal enum platformPayload: String, Codable, Hashable, Sendable, CaseIterable {
@@ -5022,7 +6009,7 @@ internal enum Operations {
                             case ios = "ios"
                             case web = "web"
                         }
-                        /// Recipient's device platform — drives creative compatibility filtering. Optional: omit for a platform='api' app to receive all eligible offers untrimmed; device-SDK apps always send it. 'api' is not a valid value here.
+                        /// Recipient's device platform; it drives creative compatibility filtering. Send it whenever you know the end user's device, so they only get offers that run there and the impression is recorded under that platform. Omit it only when the device is unknown: a platform='api' app then gets offers picked with no platform trimming. Device-SDK apps always send it. 'api' is not a valid value here.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/requestBody/json/attributes/platform`.
                         internal var platform: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_message.Input.Body.jsonPayload.attributesPayload.platformPayload?
@@ -5257,8 +6244,8 @@ internal enum Operations {
                         ///
                         /// - Parameters:
                         ///   - countryCode: ISO 3166-1 alpha-2 country code (e.g., "US", "GB", "CA").
-                        ///   - language: BCP 47 language tag; only the language subtag is used for creative locale resolution, and only when the app has that language enabled. Falls back to Accept-Language, then the app default locale.
-                        ///   - platform: Recipient's device platform — drives creative compatibility filtering. Optional: omit for a platform='api' app to receive all eligible offers untrimmed; device-SDK apps always send it. 'api' is not a valid value here.
+                        ///   - language: BCP 47 language tag; only the language subtag is used for creative locale resolution (ars and arb as ar, cmn as zh; a Traditional Chinese tag never matches zh, which is Simplified), and only when the app has that language enabled. Falls back to Accept-Language, then the app default locale.
+                        ///   - platform: Recipient's device platform; it drives creative compatibility filtering. Send it whenever you know the end user's device, so they only get offers that run there and the impression is recorded under that platform. Omit it only when the device is unknown: a platform='api' app then gets offers picked with no platform trimming. Device-SDK apps always send it. 'api' is not a valid value here.
                         ///   - osVersion: Device OS version, e.g. '14' or '17.5.1'. Optional; a malformed value is ignored.
                         ///   - userAgent: The END DEVICE's user agent, not the caller's. On the API lane the publisher's server calls us, so the header we see is theirs. Optional; a malformed value is ignored.
                         ///   - advertisingId: Device advertising id, unhashed: IDFA on iOS, GAID/GPID on Android. Optional, and accepted only from an app whose `deviceIdentifiersMode` is enabled and which is not declared for children or likely used by them; ignored otherwise. Must be a UUID; an all-zero id reads as absent.
@@ -5318,37 +6305,45 @@ internal enum Operations {
                             case usPrivacy
                         }
                     }
-                    /// Targeting attributes — countryCode and language are required; platform is optional (omit for a platform='api' app to receive all offers untrimmed).
+                    /// Targeting attributes. countryCode and language are required; send platform whenever you know the end user's device (a platform='api' app that omits it gets one offer picked with no platform trimming).
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/requestBody/json/attributes`.
                     internal var attributes: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_message.Input.Body.jsonPayload.attributesPayload
-                    /// Optional publisher-defined label for the surface this offer is shown on (e.g. 'cancel_flow', 'home_feed', 'post_purchase'). Stamped onto the impression AND onto the click it produces, so publisher analytics can break the funnel out by placement. Normalised server-side: a blank value is treated as absent, anything longer than 64 characters is TRUNCATED rather than rejected, and the stored label NEVER carries leading or trailing whitespace, including after truncation, so ' my label ' and 'my label' are always one placement and can never show up as two rows. Case IS significant: 'Cancel_Flow' and 'cancel_flow' are different placements. Omit it and this traffic groups under '(unlabeled)', the same bucket as an SDK integration that supplies no placement. An Encore admin can also configure a per-placement offer rule for an app, in which case this label SELECTS and ORDERS the offers returned for that placement; with no rule configured, which is the default for every app, it stays analytics-only and changes nothing about what is served.
+                    /// Optional publisher-defined label for the surface this offer is shown on (e.g. 'cancel_flow', 'home_feed', 'post_purchase'). Stamped onto the impression AND onto the click it produces, so publisher analytics can break the funnel out by placement. Normalised server-side: a blank value is treated as absent, anything longer than 64 characters is TRUNCATED rather than rejected, and the stored label NEVER carries leading or trailing whitespace, including after truncation, so ' my label ' and 'my label' are always one placement and can never show up as two rows. Case IS significant: 'Cancel_Flow' and 'cancel_flow' are different placements. Omit it and this traffic groups under '(unlabeled)', the same bucket as an SDK integration that supplies no placement. Must not contain personal data such as names, email addresses, phone numbers or user ids: the label is stored on the analytics events it is stamped on. An Encore admin can also configure a per-placement offer rule for an app, in which case this label SELECTS and ORDERS the offers returned for that placement; with no rule configured, which is the default for every app, the rule changes nothing about what is served. A placement the publisher marks publisher-rewarded (it pays its own reward there) drops offers whose advertiser forbids rewarded traffic, and any advertisers Encore blocks on that placement; fewer offers can come back. An SDK that shows its cached launch list there skips this filter unless the label is in GET /config ruledPlacements. Encore's ranking log leaves out a value that looks like an email address, a phone number or the user's own id unless the app configures that label (a placement rule, or advertisers blocked on that placement).
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/requestBody/json/placementId`.
                     internal var placementId: Swift.String?
+                    /// Opt in to offers whose campaign has no ad creative. Default false: you only get offers with a creative, as before. When true, such an offer still has a headline, an image and a click link: on /offers/feed and /offers/message its imageUrl is the offer hero image, else the campaign logo, else the advertiser logo (a logo is often square, not a banner), additionalImages is empty, and title is the offer title or else the perk. On /offers/catalog it has creatives: [] and, on the serve path, its own offer-level clickUrl.
+                    ///
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/requestBody/json/includeOffersWithoutImage`.
+                    internal var includeOffersWithoutImage: Swift.Bool?
                     /// Creates a new `jsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - clientId: Stable identifier for the integrator-client (the business / operator the message is being sent on behalf of). Carried through as an analytics dimension so impressions, clicks, and conversions can be broken down per client.
                     ///   - chatId: Conversation / thread identifier on the messaging platform. Used as the messaging-surface userId — drives bandit seeding for `/offers/message`, the transaction created at click time, and the userId dimension on the click event.
-                    ///   - attributes: Targeting attributes — countryCode and language are required; platform is optional (omit for a platform='api' app to receive all offers untrimmed).
-                    ///   - placementId: Optional publisher-defined label for the surface this offer is shown on (e.g. 'cancel_flow', 'home_feed', 'post_purchase'). Stamped onto the impression AND onto the click it produces, so publisher analytics can break the funnel out by placement. Normalised server-side: a blank value is treated as absent, anything longer than 64 characters is TRUNCATED rather than rejected, and the stored label NEVER carries leading or trailing whitespace, including after truncation, so ' my label ' and 'my label' are always one placement and can never show up as two rows. Case IS significant: 'Cancel_Flow' and 'cancel_flow' are different placements. Omit it and this traffic groups under '(unlabeled)', the same bucket as an SDK integration that supplies no placement. An Encore admin can also configure a per-placement offer rule for an app, in which case this label SELECTS and ORDERS the offers returned for that placement; with no rule configured, which is the default for every app, it stays analytics-only and changes nothing about what is served.
+                    ///   - attributes: Targeting attributes. countryCode and language are required; send platform whenever you know the end user's device (a platform='api' app that omits it gets one offer picked with no platform trimming).
+                    ///   - placementId: Optional publisher-defined label for the surface this offer is shown on (e.g. 'cancel_flow', 'home_feed', 'post_purchase'). Stamped onto the impression AND onto the click it produces, so publisher analytics can break the funnel out by placement. Normalised server-side: a blank value is treated as absent, anything longer than 64 characters is TRUNCATED rather than rejected, and the stored label NEVER carries leading or trailing whitespace, including after truncation, so ' my label ' and 'my label' are always one placement and can never show up as two rows. Case IS significant: 'Cancel_Flow' and 'cancel_flow' are different placements. Omit it and this traffic groups under '(unlabeled)', the same bucket as an SDK integration that supplies no placement. Must not contain personal data such as names, email addresses, phone numbers or user ids: the label is stored on the analytics events it is stamped on. An Encore admin can also configure a per-placement offer rule for an app, in which case this label SELECTS and ORDERS the offers returned for that placement; with no rule configured, which is the default for every app, the rule changes nothing about what is served. A placement the publisher marks publisher-rewarded (it pays its own reward there) drops offers whose advertiser forbids rewarded traffic, and any advertisers Encore blocks on that placement; fewer offers can come back. An SDK that shows its cached launch list there skips this filter unless the label is in GET /config ruledPlacements. Encore's ranking log leaves out a value that looks like an email address, a phone number or the user's own id unless the app configures that label (a placement rule, or advertisers blocked on that placement).
+                    ///   - includeOffersWithoutImage: Opt in to offers whose campaign has no ad creative. Default false: you only get offers with a creative, as before. When true, such an offer still has a headline, an image and a click link: on /offers/feed and /offers/message its imageUrl is the offer hero image, else the campaign logo, else the advertiser logo (a logo is often square, not a banner), additionalImages is empty, and title is the offer title or else the perk. On /offers/catalog it has creatives: [] and, on the serve path, its own offer-level clickUrl.
                     internal init(
                         clientId: Swift.String,
                         chatId: Swift.String,
                         attributes: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_message.Input.Body.jsonPayload.attributesPayload,
-                        placementId: Swift.String? = nil
+                        placementId: Swift.String? = nil,
+                        includeOffersWithoutImage: Swift.Bool? = nil
                     ) {
                         self.clientId = clientId
                         self.chatId = chatId
                         self.attributes = attributes
                         self.placementId = placementId
+                        self.includeOffersWithoutImage = includeOffersWithoutImage
                     }
                     internal enum CodingKeys: String, CodingKey {
                         case clientId
                         case chatId
                         case attributes
                         case placementId
+                        case includeOffersWithoutImage
                     }
                 }
                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/requestBody/content/application\/json`.
@@ -5396,7 +6391,7 @@ internal enum Operations {
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/responses/200/content/json/offer/description`.
                             internal var description: Swift.String?
-                            /// Primary creative image URL.
+                            /// Primary creative image URL. With includeOffersWithoutImage, an offer that has no creative carries its hero image, else the campaign logo, else the advertiser logo here.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/responses/200/content/json/offer/imageUrl`.
                             internal var imageUrl: Swift.String
@@ -5404,6 +6399,10 @@ internal enum Operations {
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/responses/200/content/json/offer/advertiserName`.
                             internal var advertiserName: Swift.String
+                            /// When true, this user already answered Yes on the reward-for-trying question for this offer and has not completed it. The offer is still served (only a completed offer is withheld), but a second Yes never earns the app's prize again, so promise none on it. Absent or false otherwise.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/responses/200/content/json/offer/selfReported`.
+                            internal var selfReported: Swift.Bool?
                             /// When true, this is a demo offer: a fictional brand served only to pk_test_* keys so an integration can be exercised end to end without contacting a real advertiser. Surface it as such rather than presenting it as real inventory. Absent or false means ordinary inventory.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/message/POST/responses/200/content/json/offer/isDemo`.
@@ -5429,8 +6428,9 @@ internal enum Operations {
                             ///   - clickUrl: Branded short click URL (https://link.encorekit.com/<slug>) that 302s to the advertiser with attribution. Short enough to send as raw text on messaging surfaces.
                             ///   - title: Creative headline/title for the offer.
                             ///   - description: Longer creative description, or null when the creative has none.
-                            ///   - imageUrl: Primary creative image URL.
+                            ///   - imageUrl: Primary creative image URL. With includeOffersWithoutImage, an offer that has no creative carries its hero image, else the campaign logo, else the advertiser logo here.
                             ///   - advertiserName: Display name of the advertiser (organization) behind the offer.
+                            ///   - selfReported: When true, this user already answered Yes on the reward-for-trying question for this offer and has not completed it. The offer is still served (only a completed offer is withheld), but a second Yes never earns the app's prize again, so promise none on it. Absent or false otherwise.
                             ///   - isDemo: When true, this is a demo offer: a fictional brand served only to pk_test_* keys so an integration can be exercised end to end without contacting a real advertiser. Surface it as such rather than presenting it as real inventory. Absent or false means ordinary inventory.
                             ///   - perk: Campaign value proposition (e.g. "3 months of Apple Music free"), or null when the campaign has none. Surfaced explicitly so integrators can render the deal in the message they compose.
                             ///   - badgeLabel: Constrained promo badge for the in-app offer card: "free_trial" | "discount", or null when the campaign has none. Distinct from perk (longer value proposition). Clients map the enum to display text ("Free trial" / "Discount") and free-trial-vs-discount logic. Surfaced additively.
@@ -5440,6 +6440,7 @@ internal enum Operations {
                                 description: Swift.String? = nil,
                                 imageUrl: Swift.String,
                                 advertiserName: Swift.String,
+                                selfReported: Swift.Bool? = nil,
                                 isDemo: Swift.Bool? = nil,
                                 perk: Swift.String? = nil,
                                 badgeLabel: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_message.Output.Ok.Body.jsonPayload.offerPayload.badgeLabelPayload? = nil
@@ -5449,6 +6450,7 @@ internal enum Operations {
                                 self.description = description
                                 self.imageUrl = imageUrl
                                 self.advertiserName = advertiserName
+                                self.selfReported = selfReported
                                 self.isDemo = isDemo
                                 self.perk = perk
                                 self.badgeLabel = badgeLabel
@@ -5459,6 +6461,7 @@ internal enum Operations {
                                 case description
                                 case imageUrl
                                 case advertiserName
+                                case selfReported
                                 case isDemo
                                 case perk
                                 case badgeLabel
@@ -5845,7 +6848,7 @@ internal enum Operations {
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/requestBody/json/userId`.
                     internal var userId: Swift.String
-                    /// Targeting attributes — countryCode and language are required; platform is optional (omit for a platform='api' app to receive all offers untrimmed).
+                    /// Targeting attributes. countryCode and language are required; send platform whenever you know the end user's device (a platform='api' app that omits it gets offers picked with no platform trimming).
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/requestBody/json/attributes`.
                     internal struct attributesPayload: Codable, Hashable, Sendable {
@@ -5853,11 +6856,11 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/requestBody/json/attributes/countryCode`.
                         internal var countryCode: Swift.String
-                        /// BCP 47 language tag; only the language subtag is used for creative locale resolution, and only when the app has that language enabled. Falls back to Accept-Language, then the app default locale.
+                        /// BCP 47 language tag; only the language subtag is used for creative locale resolution (ars and arb as ar, cmn as zh; a Traditional Chinese tag never matches zh, which is Simplified), and only when the app has that language enabled. Falls back to Accept-Language, then the app default locale.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/requestBody/json/attributes/language`.
                         internal var language: Swift.String
-                        /// Recipient's device platform — drives creative compatibility filtering. Optional: omit for a platform='api' app to receive all eligible offers untrimmed; device-SDK apps always send it. 'api' is not a valid value here.
+                        /// Recipient's device platform; it drives creative compatibility filtering. Send it whenever you know the end user's device, so they only get offers that run there and the impression is recorded under that platform. Omit it only when the device is unknown: a platform='api' app then gets offers picked with no platform trimming. Device-SDK apps always send it. 'api' is not a valid value here.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/requestBody/json/attributes/platform`.
                         internal enum platformPayload: String, Codable, Hashable, Sendable, CaseIterable {
@@ -5865,7 +6868,7 @@ internal enum Operations {
                             case ios = "ios"
                             case web = "web"
                         }
-                        /// Recipient's device platform — drives creative compatibility filtering. Optional: omit for a platform='api' app to receive all eligible offers untrimmed; device-SDK apps always send it. 'api' is not a valid value here.
+                        /// Recipient's device platform; it drives creative compatibility filtering. Send it whenever you know the end user's device, so they only get offers that run there and the impression is recorded under that platform. Omit it only when the device is unknown: a platform='api' app then gets offers picked with no platform trimming. Device-SDK apps always send it. 'api' is not a valid value here.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/requestBody/json/attributes/platform`.
                         internal var platform: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_feed.Input.Body.jsonPayload.attributesPayload.platformPayload?
@@ -6100,8 +7103,8 @@ internal enum Operations {
                         ///
                         /// - Parameters:
                         ///   - countryCode: ISO 3166-1 alpha-2 country code (e.g., "US", "GB", "CA").
-                        ///   - language: BCP 47 language tag; only the language subtag is used for creative locale resolution, and only when the app has that language enabled. Falls back to Accept-Language, then the app default locale.
-                        ///   - platform: Recipient's device platform — drives creative compatibility filtering. Optional: omit for a platform='api' app to receive all eligible offers untrimmed; device-SDK apps always send it. 'api' is not a valid value here.
+                        ///   - language: BCP 47 language tag; only the language subtag is used for creative locale resolution (ars and arb as ar, cmn as zh; a Traditional Chinese tag never matches zh, which is Simplified), and only when the app has that language enabled. Falls back to Accept-Language, then the app default locale.
+                        ///   - platform: Recipient's device platform; it drives creative compatibility filtering. Send it whenever you know the end user's device, so they only get offers that run there and the impression is recorded under that platform. Omit it only when the device is unknown: a platform='api' app then gets offers picked with no platform trimming. Device-SDK apps always send it. 'api' is not a valid value here.
                         ///   - osVersion: Device OS version, e.g. '14' or '17.5.1'. Optional; a malformed value is ignored.
                         ///   - userAgent: The END DEVICE's user agent, not the caller's. On the API lane the publisher's server calls us, so the header we see is theirs. Optional; a malformed value is ignored.
                         ///   - advertisingId: Device advertising id, unhashed: IDFA on iOS, GAID/GPID on Android. Optional, and accepted only from an app whose `deviceIdentifiersMode` is enabled and which is not declared for children or likely used by them; ignored otherwise. Must be a UUID; an all-zero id reads as absent.
@@ -6161,7 +7164,7 @@ internal enum Operations {
                             case usPrivacy
                         }
                     }
-                    /// Targeting attributes — countryCode and language are required; platform is optional (omit for a platform='api' app to receive all offers untrimmed).
+                    /// Targeting attributes. countryCode and language are required; send platform whenever you know the end user's device (a platform='api' app that omits it gets offers picked with no platform trimming).
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/requestBody/json/attributes`.
                     internal var attributes: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_feed.Input.Body.jsonPayload.attributesPayload
@@ -6169,30 +7172,37 @@ internal enum Operations {
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/requestBody/json/limit`.
                     internal var limit: Swift.Int?
-                    /// Optional publisher-defined label for the surface this offer is shown on (e.g. 'cancel_flow', 'home_feed', 'post_purchase'). Stamped onto the impression AND onto the click it produces, so publisher analytics can break the funnel out by placement. Normalised server-side: a blank value is treated as absent, anything longer than 64 characters is TRUNCATED rather than rejected, and the stored label NEVER carries leading or trailing whitespace, including after truncation, so ' my label ' and 'my label' are always one placement and can never show up as two rows. Case IS significant: 'Cancel_Flow' and 'cancel_flow' are different placements. Omit it and this traffic groups under '(unlabeled)', the same bucket as an SDK integration that supplies no placement. An Encore admin can also configure a per-placement offer rule for an app, in which case this label SELECTS and ORDERS the offers returned for that placement; with no rule configured, which is the default for every app, it stays analytics-only and changes nothing about what is served.
+                    /// Optional publisher-defined label for the surface this offer is shown on (e.g. 'cancel_flow', 'home_feed', 'post_purchase'). Stamped onto the impression AND onto the click it produces, so publisher analytics can break the funnel out by placement. Normalised server-side: a blank value is treated as absent, anything longer than 64 characters is TRUNCATED rather than rejected, and the stored label NEVER carries leading or trailing whitespace, including after truncation, so ' my label ' and 'my label' are always one placement and can never show up as two rows. Case IS significant: 'Cancel_Flow' and 'cancel_flow' are different placements. Omit it and this traffic groups under '(unlabeled)', the same bucket as an SDK integration that supplies no placement. Must not contain personal data such as names, email addresses, phone numbers or user ids: the label is stored on the analytics events it is stamped on. An Encore admin can also configure a per-placement offer rule for an app, in which case this label SELECTS and ORDERS the offers returned for that placement; with no rule configured, which is the default for every app, the rule changes nothing about what is served. A placement the publisher marks publisher-rewarded (it pays its own reward there) drops offers whose advertiser forbids rewarded traffic, and any advertisers Encore blocks on that placement; fewer offers can come back. An SDK that shows its cached launch list there skips this filter unless the label is in GET /config ruledPlacements. Encore's ranking log leaves out a value that looks like an email address, a phone number or the user's own id unless the app configures that label (a placement rule, or advertisers blocked on that placement).
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/requestBody/json/placementId`.
                     internal var placementId: Swift.String?
+                    /// Opt in to offers whose campaign has no ad creative. Default false: you only get offers with a creative, as before. When true, such an offer still has a headline, an image and a click link: on /offers/feed and /offers/message its imageUrl is the offer hero image, else the campaign logo, else the advertiser logo (a logo is often square, not a banner), additionalImages is empty, and title is the offer title or else the perk. On /offers/catalog it has creatives: [] and, on the serve path, its own offer-level clickUrl.
+                    ///
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/requestBody/json/includeOffersWithoutImage`.
+                    internal var includeOffersWithoutImage: Swift.Bool?
                     /// Creates a new `jsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - clientId: Stable identifier for the integrator-client (the business / operator the offer is rendered on behalf of). Carried through as an analytics dimension so impressions, clicks, and conversions can be broken down per client.
                     ///   - userId: End-user identifier on the partner surface. Used as the bandit-seeding userId for ranking and as the userId on the transaction created at click time.
-                    ///   - attributes: Targeting attributes — countryCode and language are required; platform is optional (omit for a platform='api' app to receive all offers untrimmed).
+                    ///   - attributes: Targeting attributes. countryCode and language are required; send platform whenever you know the end user's device (a platform='api' app that omits it gets offers picked with no platform trimming).
                     ///   - limit: Maximum number of offers to return (1–25, default 10). The client controls display order and cycles through them one at a time.
-                    ///   - placementId: Optional publisher-defined label for the surface this offer is shown on (e.g. 'cancel_flow', 'home_feed', 'post_purchase'). Stamped onto the impression AND onto the click it produces, so publisher analytics can break the funnel out by placement. Normalised server-side: a blank value is treated as absent, anything longer than 64 characters is TRUNCATED rather than rejected, and the stored label NEVER carries leading or trailing whitespace, including after truncation, so ' my label ' and 'my label' are always one placement and can never show up as two rows. Case IS significant: 'Cancel_Flow' and 'cancel_flow' are different placements. Omit it and this traffic groups under '(unlabeled)', the same bucket as an SDK integration that supplies no placement. An Encore admin can also configure a per-placement offer rule for an app, in which case this label SELECTS and ORDERS the offers returned for that placement; with no rule configured, which is the default for every app, it stays analytics-only and changes nothing about what is served.
+                    ///   - placementId: Optional publisher-defined label for the surface this offer is shown on (e.g. 'cancel_flow', 'home_feed', 'post_purchase'). Stamped onto the impression AND onto the click it produces, so publisher analytics can break the funnel out by placement. Normalised server-side: a blank value is treated as absent, anything longer than 64 characters is TRUNCATED rather than rejected, and the stored label NEVER carries leading or trailing whitespace, including after truncation, so ' my label ' and 'my label' are always one placement and can never show up as two rows. Case IS significant: 'Cancel_Flow' and 'cancel_flow' are different placements. Omit it and this traffic groups under '(unlabeled)', the same bucket as an SDK integration that supplies no placement. Must not contain personal data such as names, email addresses, phone numbers or user ids: the label is stored on the analytics events it is stamped on. An Encore admin can also configure a per-placement offer rule for an app, in which case this label SELECTS and ORDERS the offers returned for that placement; with no rule configured, which is the default for every app, the rule changes nothing about what is served. A placement the publisher marks publisher-rewarded (it pays its own reward there) drops offers whose advertiser forbids rewarded traffic, and any advertisers Encore blocks on that placement; fewer offers can come back. An SDK that shows its cached launch list there skips this filter unless the label is in GET /config ruledPlacements. Encore's ranking log leaves out a value that looks like an email address, a phone number or the user's own id unless the app configures that label (a placement rule, or advertisers blocked on that placement).
+                    ///   - includeOffersWithoutImage: Opt in to offers whose campaign has no ad creative. Default false: you only get offers with a creative, as before. When true, such an offer still has a headline, an image and a click link: on /offers/feed and /offers/message its imageUrl is the offer hero image, else the campaign logo, else the advertiser logo (a logo is often square, not a banner), additionalImages is empty, and title is the offer title or else the perk. On /offers/catalog it has creatives: [] and, on the serve path, its own offer-level clickUrl.
                     internal init(
                         clientId: Swift.String,
                         userId: Swift.String,
                         attributes: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_offers_sol_feed.Input.Body.jsonPayload.attributesPayload,
                         limit: Swift.Int? = nil,
-                        placementId: Swift.String? = nil
+                        placementId: Swift.String? = nil,
+                        includeOffersWithoutImage: Swift.Bool? = nil
                     ) {
                         self.clientId = clientId
                         self.userId = userId
                         self.attributes = attributes
                         self.limit = limit
                         self.placementId = placementId
+                        self.includeOffersWithoutImage = includeOffersWithoutImage
                     }
                     internal enum CodingKeys: String, CodingKey {
                         case clientId
@@ -6200,6 +7210,7 @@ internal enum Operations {
                         case attributes
                         case limit
                         case placementId
+                        case includeOffersWithoutImage
                     }
                 }
                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/requestBody/content/application\/json`.
@@ -6249,18 +7260,22 @@ internal enum Operations {
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/responses/200/content/json/offersPayload/description`.
                             internal var description: Swift.String?
-                            /// Primary creative image URL.
+                            /// Primary creative image URL. With includeOffersWithoutImage, an offer that has no creative carries its hero image, else the campaign logo, else the advertiser logo (often square) here.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/responses/200/content/json/offersPayload/imageUrl`.
                             internal var imageUrl: Swift.String
                             /// Additional creative image URLs (may be empty). Supplements the primary imageUrl.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/responses/200/content/json/offersPayload/additionalImages`.
-                            internal var additionalImages: [Swift.String]?
+                            internal var additionalImages: [Swift.String]
                             /// When true, this is a demo offer: a fictional brand served only to pk_test_* keys so an integration can be exercised end to end without contacting a real advertiser. Surface it as such rather than presenting it as real inventory. Absent or false means ordinary inventory.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/responses/200/content/json/offersPayload/isDemo`.
                             internal var isDemo: Swift.Bool?
+                            /// When true, this user already answered Yes on the reward-for-trying question for this offer and has not completed it. The offer is still served (only a completed offer is withheld), but a second Yes never earns the app's prize again, so promise none on it. Absent or false otherwise.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/responses/200/content/json/offersPayload/selfReported`.
+                            internal var selfReported: Swift.Bool?
                             /// Display name of the advertiser (organization) behind the offer.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/offers/feed/POST/responses/200/content/json/offersPayload/advertiserName`.
@@ -6408,9 +7423,10 @@ internal enum Operations {
                             ///   - campaignId: Stable identifier for the offer (campaign). Use THIS to match a completion back to the offer you displayed: the `offer_completed` webhook carries the same value as its `campaignId`. Unlike `title` (which is per-creative and localized) and `campaignName` (an editable admin label), this never changes for a given offer.
                             ///   - title: Creative headline/title for the offer.
                             ///   - description: Longer creative description, or null when the creative has none.
-                            ///   - imageUrl: Primary creative image URL.
+                            ///   - imageUrl: Primary creative image URL. With includeOffersWithoutImage, an offer that has no creative carries its hero image, else the campaign logo, else the advertiser logo (often square) here.
                             ///   - additionalImages: Additional creative image URLs (may be empty). Supplements the primary imageUrl.
                             ///   - isDemo: When true, this is a demo offer: a fictional brand served only to pk_test_* keys so an integration can be exercised end to end without contacting a real advertiser. Surface it as such rather than presenting it as real inventory. Absent or false means ordinary inventory.
+                            ///   - selfReported: When true, this user already answered Yes on the reward-for-trying question for this offer and has not completed it. The offer is still served (only a completed offer is withheld), but a second Yes never earns the app's prize again, so promise none on it. Absent or false otherwise.
                             ///   - advertiserName: Display name of the advertiser (organization) behind the offer.
                             ///   - advertiserLogo: Advertiser (organization) logo URL for rendering the brand mark, or null when the advertiser has no logo set.
                             ///   - perk: Campaign value proposition (e.g. "3 months of Apple Music free"), or null when the campaign has none.
@@ -6429,8 +7445,9 @@ internal enum Operations {
                                 title: Swift.String,
                                 description: Swift.String? = nil,
                                 imageUrl: Swift.String,
-                                additionalImages: [Swift.String]? = nil,
+                                additionalImages: [Swift.String],
                                 isDemo: Swift.Bool? = nil,
+                                selfReported: Swift.Bool? = nil,
                                 advertiserName: Swift.String,
                                 advertiserLogo: Swift.String? = nil,
                                 perk: Swift.String? = nil,
@@ -6451,6 +7468,7 @@ internal enum Operations {
                                 self.imageUrl = imageUrl
                                 self.additionalImages = additionalImages
                                 self.isDemo = isDemo
+                                self.selfReported = selfReported
                                 self.advertiserName = advertiserName
                                 self.advertiserLogo = advertiserLogo
                                 self.perk = perk
@@ -6472,6 +7490,7 @@ internal enum Operations {
                                 case imageUrl
                                 case additionalImages
                                 case isDemo
+                                case selfReported
                                 case advertiserName
                                 case advertiserLogo
                                 case perk
@@ -7262,7 +8281,7 @@ internal enum Operations {
             }
         }
     }
-    /// Create a new transaction for a specific campaign. 409 with code 'offerAlreadyCompleted' when this user already completed the offer, or said Yes to it through a self-report: drop the offer from the list rather than retrying. The app-wide trial-limit 409 carries no code.
+    /// Create a new transaction for a specific campaign. 409 with code 'offerAlreadyCompleted' when this user already completed the offer (a brand-confirmed completion, theirs or carried over at identify; never a self-reported Yes): drop the offer from the list rather than retrying. The app-wide trial-limit 409 carries no code.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/transactions`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/post`.
@@ -7358,15 +8377,15 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/POST/responses/200/content/json/transactionId`.
                         internal var transactionId: Swift.String?
-                        /// Generated advertiser SDK token
+                        /// Deprecated: no longer returned
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/POST/responses/200/content/json/token`.
                         internal var token: Swift.String?
-                        /// When token expires
+                        /// Deprecated: no longer returned
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/POST/responses/200/content/json/expiresAt`.
                         internal var expiresAt: Foundation.Date?
-                        /// Domain where token can be activated
+                        /// Deprecated: no longer returned
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/POST/responses/200/content/json/allowedDomain`.
                         internal var allowedDomain: Swift.String?
@@ -7377,9 +8396,9 @@ internal enum Operations {
                         /// - Parameters:
                         ///   - success:
                         ///   - transactionId: Created transaction ID
-                        ///   - token: Generated advertiser SDK token
-                        ///   - expiresAt: When token expires
-                        ///   - allowedDomain: Domain where token can be activated
+                        ///   - token: Deprecated: no longer returned
+                        ///   - expiresAt: Deprecated: no longer returned
+                        ///   - allowedDomain: Deprecated: no longer returned
                         ///   - error:
                         internal init(
                             success: Swift.Bool,
@@ -8496,7 +9515,7 @@ internal enum Operations {
             }
         }
     }
-    /// Send a grant signal (provisional or final). Must be idempotent.
+    /// Send a grant signal (provisional or final). Must be idempotent. 404 when the transaction does not exist or belongs to an app outside this key's project.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/transactions/{transactionId}/signals`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/signals/post`.
@@ -9090,7 +10109,7 @@ internal enum Operations {
             }
         }
     }
-    /// Record that the user answered "Yes, I completed it" to a reward-for-trying offer, and decide whether the app may grant its own prize. Send it on EVERY tapped Yes, prize or not: the Yes is stored per person (the app's user id), so the offer is hidden from that person on every surface and a re-claim is refused (409 offerAlreadyCompleted), including after a reinstall or on a second device. granted is true only for the first Yes per person per offer, while the person is under the app's daily limit (a rolling 24 hours). Treat no answer as no prize. Idempotent on reportId. Never changes the transaction: no status, payout, entitlement or webhook. 404 when the transaction does not belong to this app, or userId is not the current user id of the person who claimed it. The server cannot tell an identified user from an SDK-generated anonymous id: an app that wants prizes kept to signed-in users must gate the promise client-side.
+    /// Record that the user answered "Yes, I completed it" to a reward-for-trying offer, and decide whether the app may grant its own prize. Send it on EVERY tapped Yes, prize or not: the Yes is stored per person (the app's user id), so a later Yes on the same offer never earns again, including after a reinstall or on a second device. A Yes never hides the offer or refuses a re-claim: only a completion does. granted is true only for the first Yes per person per offer, while the person is under the app's daily limit (a rolling 24 hours). Treat no answer as no prize. Idempotent on reportId. Never changes the transaction: no status, payout, entitlement or webhook. 404 when the transaction does not belong to this app, or userId is not the current user id of the person who claimed it. This route does not distinguish an identified user from an SDK-generated anonymous id: an app that wants prizes kept to signed-in users must gate the promise client-side.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/transactions/{transactionId}/self-report`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/self-report/post`.
@@ -9134,7 +10153,7 @@ internal enum Operations {
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/self-report/POST/requestBody/json/reportId`.
                     internal var reportId: Swift.String
-                    /// Present only when a prize was promised for this Yes. Absent: the Yes is still recorded (the offer is hidden and cannot be re-claimed) and granted is false with reason no_prize.
+                    /// Present only when a prize was promised for this Yes. Absent: the Yes is still recorded (a later Yes on this offer never earns) and granted is false with reason no_prize.
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/self-report/POST/requestBody/json/publisherRewardId`.
                     internal var publisherRewardId: Swift.String?
@@ -9147,7 +10166,7 @@ internal enum Operations {
                     /// - Parameters:
                     ///   - userId: The SDK's CURRENT user id at the moment the report is sent (not the id captured when the user tapped Yes). Must equal the current app user id of the user who owns the transaction, or the request is a 404.
                     ///   - reportId: Minted once per tapped Yes and reused on every retry of that Yes, with the same body. A retry gets the same granted. On a refused Yes the server keeps only that no prize was granted, so the retry's reason is derived from the retry's own body (daily_cap when it carries publisherRewardId, else no_prize): resend the body unchanged.
-                    ///   - publisherRewardId: Present only when a prize was promised for this Yes. Absent: the Yes is still recorded (the offer is hidden and cannot be re-claimed) and granted is false with reason no_prize.
+                    ///   - publisherRewardId: Present only when a prize was promised for this Yes. Absent: the Yes is still recorded (a later Yes on this offer never earns) and granted is false with reason no_prize.
                     ///   - dailyLimit: The app's daily prize limit from its SDK configuration. Required when publisherRewardId is present. Clamped server-side to 1..10.
                     internal init(
                         userId: Swift.String,
@@ -9648,7 +10667,7 @@ internal enum Operations {
             }
         }
     }
-    /// Get verification status for a transaction. Pass verify=true to actively fetch from the advertiser before returning.
+    /// Get verification status for a transaction. verify=true settles demo campaigns only; it never contacts an advertiser network. Completion is owned by the server-side poller, so clients should read the plain status. 404 when the transaction does not exist or belongs to an app outside this key's project.
     ///
     /// - Remark: HTTP `GET /publisher/sdk/v1/transactions/{transactionId}/status`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/status/get`.
@@ -9670,14 +10689,14 @@ internal enum Operations {
             internal var path: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_status.Input.Path
             /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/status/GET/query`.
             internal struct Query: Sendable, Hashable {
-                /// When true, actively fetch from the advertiser platform before returning status. Default false returns the current DB state.
+                /// When true, settles a due demo-campaign claim before returning; any other campaign returns the stored status. Never contacts an advertiser network. Default false returns the current DB state.
                 ///
                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/status/GET/query/verify`.
                 internal var verify: Swift.Bool?
                 /// Creates a new `Query`.
                 ///
                 /// - Parameters:
-                ///   - verify: When true, actively fetch from the advertiser platform before returning status. Default false returns the current DB state.
+                ///   - verify: When true, settles a due demo-campaign claim before returning; any other campaign returns the stored status. Never contacts an advertiser network. Default false returns the current DB state.
                 internal init(verify: Swift.Bool? = nil) {
                     self.verify = verify
                 }
@@ -10147,7 +11166,7 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/provisional`.
                         internal struct provisionalPayload: Codable, Hashable, Sendable {
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/provisional/freeTrial`.
                             internal struct freeTrialPayload: Codable, Hashable, Sendable {
@@ -10176,7 +11195,7 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/provisional/freeTrial`.
                             internal var freeTrial: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.provisionalPayload.freeTrialPayload?
@@ -10222,17 +11241,19 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/provisional/discounts`.
                             internal typealias discountsPayload = [Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.provisionalPayload.discountsPayloadPayload]
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/provisional/discounts`.
+                            @available(*, deprecated)
                             internal var discounts: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.provisionalPayload.discountsPayload?
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/provisional/credits`.
+                            @available(*, deprecated)
                             internal struct creditsPayload: Codable, Hashable, Sendable {
                                 /// Total credit amount
                                 ///
@@ -10259,16 +11280,17 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/provisional/credits`.
+                            @available(*, deprecated)
                             internal var credits: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.provisionalPayload.creditsPayload?
                             /// Creates a new `provisionalPayload`.
                             ///
                             /// - Parameters:
-                            ///   - freeTrial: Free trial entitlement details
-                            ///   - discounts: Available discount entitlements
-                            ///   - credits: Available credit entitlements
+                            ///   - freeTrial: Active free trial. Omitted once expiresAt has passed.
+                            ///   - discounts: Deprecated. Not populated; reserved. Never present in a response.
+                            ///   - credits: Deprecated. Not populated; reserved. Never present in a response.
                             internal init(
                                 freeTrial: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.provisionalPayload.freeTrialPayload? = nil,
                                 discounts: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.provisionalPayload.discountsPayload? = nil,
@@ -10292,7 +11314,7 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/verified`.
                         internal struct verifiedPayload: Codable, Hashable, Sendable {
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/verified/freeTrial`.
                             internal struct freeTrialPayload: Codable, Hashable, Sendable {
@@ -10321,7 +11343,7 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/verified/freeTrial`.
                             internal var freeTrial: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.verifiedPayload.freeTrialPayload?
@@ -10367,17 +11389,19 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/verified/discounts`.
                             internal typealias discountsPayload = [Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.verifiedPayload.discountsPayloadPayload]
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/verified/discounts`.
+                            @available(*, deprecated)
                             internal var discounts: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.verifiedPayload.discountsPayload?
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/verified/credits`.
+                            @available(*, deprecated)
                             internal struct creditsPayload: Codable, Hashable, Sendable {
                                 /// Total credit amount
                                 ///
@@ -10404,16 +11428,17 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/verified/credits`.
+                            @available(*, deprecated)
                             internal var credits: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.verifiedPayload.creditsPayload?
                             /// Creates a new `verifiedPayload`.
                             ///
                             /// - Parameters:
-                            ///   - freeTrial: Free trial entitlement details
-                            ///   - discounts: Available discount entitlements
-                            ///   - credits: Available credit entitlements
+                            ///   - freeTrial: Active free trial. Omitted once expiresAt has passed.
+                            ///   - discounts: Deprecated. Not populated; reserved. Never present in a response.
+                            ///   - credits: Deprecated. Not populated; reserved. Never present in a response.
                             internal init(
                                 freeTrial: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.verifiedPayload.freeTrialPayload? = nil,
                                 discounts: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.verifiedPayload.discountsPayload? = nil,
@@ -10437,7 +11462,7 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/all`.
                         internal struct allPayload: Codable, Hashable, Sendable {
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/all/freeTrial`.
                             internal struct freeTrialPayload: Codable, Hashable, Sendable {
@@ -10466,7 +11491,7 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/all/freeTrial`.
                             internal var freeTrial: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.allPayload.freeTrialPayload?
@@ -10512,17 +11537,19 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/all/discounts`.
                             internal typealias discountsPayload = [Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.allPayload.discountsPayloadPayload]
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/all/discounts`.
+                            @available(*, deprecated)
                             internal var discounts: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.allPayload.discountsPayload?
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/all/credits`.
+                            @available(*, deprecated)
                             internal struct creditsPayload: Codable, Hashable, Sendable {
                                 /// Total credit amount
                                 ///
@@ -10549,16 +11576,17 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/revoke/POST/responses/200/content/json/all/credits`.
+                            @available(*, deprecated)
                             internal var credits: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.allPayload.creditsPayload?
                             /// Creates a new `allPayload`.
                             ///
                             /// - Parameters:
-                            ///   - freeTrial: Free trial entitlement details
-                            ///   - discounts: Available discount entitlements
-                            ///   - credits: Available credit entitlements
+                            ///   - freeTrial: Active free trial. Omitted once expiresAt has passed.
+                            ///   - discounts: Deprecated. Not populated; reserved. Never present in a response.
+                            ///   - credits: Deprecated. Not populated; reserved. Never present in a response.
                             internal init(
                                 freeTrial: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.allPayload.freeTrialPayload? = nil,
                                 discounts: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_revoke.Output.Ok.Body.jsonPayload.allPayload.discountsPayload? = nil,
@@ -10993,7 +12021,7 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/provisional`.
                         internal struct provisionalPayload: Codable, Hashable, Sendable {
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/provisional/freeTrial`.
                             internal struct freeTrialPayload: Codable, Hashable, Sendable {
@@ -11022,7 +12050,7 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/provisional/freeTrial`.
                             internal var freeTrial: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.provisionalPayload.freeTrialPayload?
@@ -11068,17 +12096,19 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/provisional/discounts`.
                             internal typealias discountsPayload = [Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.provisionalPayload.discountsPayloadPayload]
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/provisional/discounts`.
+                            @available(*, deprecated)
                             internal var discounts: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.provisionalPayload.discountsPayload?
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/provisional/credits`.
+                            @available(*, deprecated)
                             internal struct creditsPayload: Codable, Hashable, Sendable {
                                 /// Total credit amount
                                 ///
@@ -11105,16 +12135,17 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/provisional/credits`.
+                            @available(*, deprecated)
                             internal var credits: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.provisionalPayload.creditsPayload?
                             /// Creates a new `provisionalPayload`.
                             ///
                             /// - Parameters:
-                            ///   - freeTrial: Free trial entitlement details
-                            ///   - discounts: Available discount entitlements
-                            ///   - credits: Available credit entitlements
+                            ///   - freeTrial: Active free trial. Omitted once expiresAt has passed.
+                            ///   - discounts: Deprecated. Not populated; reserved. Never present in a response.
+                            ///   - credits: Deprecated. Not populated; reserved. Never present in a response.
                             internal init(
                                 freeTrial: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.provisionalPayload.freeTrialPayload? = nil,
                                 discounts: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.provisionalPayload.discountsPayload? = nil,
@@ -11138,7 +12169,7 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/verified`.
                         internal struct verifiedPayload: Codable, Hashable, Sendable {
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/verified/freeTrial`.
                             internal struct freeTrialPayload: Codable, Hashable, Sendable {
@@ -11167,7 +12198,7 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/verified/freeTrial`.
                             internal var freeTrial: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.verifiedPayload.freeTrialPayload?
@@ -11213,17 +12244,19 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/verified/discounts`.
                             internal typealias discountsPayload = [Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.verifiedPayload.discountsPayloadPayload]
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/verified/discounts`.
+                            @available(*, deprecated)
                             internal var discounts: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.verifiedPayload.discountsPayload?
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/verified/credits`.
+                            @available(*, deprecated)
                             internal struct creditsPayload: Codable, Hashable, Sendable {
                                 /// Total credit amount
                                 ///
@@ -11250,16 +12283,17 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/verified/credits`.
+                            @available(*, deprecated)
                             internal var credits: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.verifiedPayload.creditsPayload?
                             /// Creates a new `verifiedPayload`.
                             ///
                             /// - Parameters:
-                            ///   - freeTrial: Free trial entitlement details
-                            ///   - discounts: Available discount entitlements
-                            ///   - credits: Available credit entitlements
+                            ///   - freeTrial: Active free trial. Omitted once expiresAt has passed.
+                            ///   - discounts: Deprecated. Not populated; reserved. Never present in a response.
+                            ///   - credits: Deprecated. Not populated; reserved. Never present in a response.
                             internal init(
                                 freeTrial: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.verifiedPayload.freeTrialPayload? = nil,
                                 discounts: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.verifiedPayload.discountsPayload? = nil,
@@ -11283,7 +12317,7 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/all`.
                         internal struct allPayload: Codable, Hashable, Sendable {
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/all/freeTrial`.
                             internal struct freeTrialPayload: Codable, Hashable, Sendable {
@@ -11312,7 +12346,7 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/all/freeTrial`.
                             internal var freeTrial: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.allPayload.freeTrialPayload?
@@ -11358,17 +12392,19 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/all/discounts`.
                             internal typealias discountsPayload = [Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.allPayload.discountsPayloadPayload]
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/all/discounts`.
+                            @available(*, deprecated)
                             internal var discounts: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.allPayload.discountsPayload?
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/all/credits`.
+                            @available(*, deprecated)
                             internal struct creditsPayload: Codable, Hashable, Sendable {
                                 /// Total credit amount
                                 ///
@@ -11395,16 +12431,17 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/GET/responses/200/content/json/all/credits`.
+                            @available(*, deprecated)
                             internal var credits: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.allPayload.creditsPayload?
                             /// Creates a new `allPayload`.
                             ///
                             /// - Parameters:
-                            ///   - freeTrial: Free trial entitlement details
-                            ///   - discounts: Available discount entitlements
-                            ///   - credits: Available credit entitlements
+                            ///   - freeTrial: Active free trial. Omitted once expiresAt has passed.
+                            ///   - discounts: Deprecated. Not populated; reserved. Never present in a response.
+                            ///   - credits: Deprecated. Not populated; reserved. Never present in a response.
                             internal init(
                                 freeTrial: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.allPayload.freeTrialPayload? = nil,
                                 discounts: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements.Output.Ok.Body.jsonPayload.allPayload.discountsPayload? = nil,
@@ -11856,7 +12893,7 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/provisional`.
                         internal struct provisionalPayload: Codable, Hashable, Sendable {
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/provisional/freeTrial`.
                             internal struct freeTrialPayload: Codable, Hashable, Sendable {
@@ -11885,7 +12922,7 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/provisional/freeTrial`.
                             internal var freeTrial: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.provisionalPayload.freeTrialPayload?
@@ -11931,17 +12968,19 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/provisional/discounts`.
                             internal typealias discountsPayload = [Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.provisionalPayload.discountsPayloadPayload]
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/provisional/discounts`.
+                            @available(*, deprecated)
                             internal var discounts: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.provisionalPayload.discountsPayload?
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/provisional/credits`.
+                            @available(*, deprecated)
                             internal struct creditsPayload: Codable, Hashable, Sendable {
                                 /// Total credit amount
                                 ///
@@ -11968,16 +13007,17 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/provisional/credits`.
+                            @available(*, deprecated)
                             internal var credits: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.provisionalPayload.creditsPayload?
                             /// Creates a new `provisionalPayload`.
                             ///
                             /// - Parameters:
-                            ///   - freeTrial: Free trial entitlement details
-                            ///   - discounts: Available discount entitlements
-                            ///   - credits: Available credit entitlements
+                            ///   - freeTrial: Active free trial. Omitted once expiresAt has passed.
+                            ///   - discounts: Deprecated. Not populated; reserved. Never present in a response.
+                            ///   - credits: Deprecated. Not populated; reserved. Never present in a response.
                             internal init(
                                 freeTrial: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.provisionalPayload.freeTrialPayload? = nil,
                                 discounts: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.provisionalPayload.discountsPayload? = nil,
@@ -12001,7 +13041,7 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/verified`.
                         internal struct verifiedPayload: Codable, Hashable, Sendable {
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/verified/freeTrial`.
                             internal struct freeTrialPayload: Codable, Hashable, Sendable {
@@ -12030,7 +13070,7 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/verified/freeTrial`.
                             internal var freeTrial: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.verifiedPayload.freeTrialPayload?
@@ -12076,17 +13116,19 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/verified/discounts`.
                             internal typealias discountsPayload = [Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.verifiedPayload.discountsPayloadPayload]
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/verified/discounts`.
+                            @available(*, deprecated)
                             internal var discounts: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.verifiedPayload.discountsPayload?
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/verified/credits`.
+                            @available(*, deprecated)
                             internal struct creditsPayload: Codable, Hashable, Sendable {
                                 /// Total credit amount
                                 ///
@@ -12113,16 +13155,17 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/verified/credits`.
+                            @available(*, deprecated)
                             internal var credits: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.verifiedPayload.creditsPayload?
                             /// Creates a new `verifiedPayload`.
                             ///
                             /// - Parameters:
-                            ///   - freeTrial: Free trial entitlement details
-                            ///   - discounts: Available discount entitlements
-                            ///   - credits: Available credit entitlements
+                            ///   - freeTrial: Active free trial. Omitted once expiresAt has passed.
+                            ///   - discounts: Deprecated. Not populated; reserved. Never present in a response.
+                            ///   - credits: Deprecated. Not populated; reserved. Never present in a response.
                             internal init(
                                 freeTrial: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.verifiedPayload.freeTrialPayload? = nil,
                                 discounts: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.verifiedPayload.discountsPayload? = nil,
@@ -12146,7 +13189,7 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/all`.
                         internal struct allPayload: Codable, Hashable, Sendable {
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/all/freeTrial`.
                             internal struct freeTrialPayload: Codable, Hashable, Sendable {
@@ -12175,7 +13218,7 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Free trial entitlement details
+                            /// Active free trial. Omitted once expiresAt has passed.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/all/freeTrial`.
                             internal var freeTrial: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.allPayload.freeTrialPayload?
@@ -12221,17 +13264,19 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/all/discounts`.
                             internal typealias discountsPayload = [Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.allPayload.discountsPayloadPayload]
-                            /// Available discount entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/all/discounts`.
+                            @available(*, deprecated)
                             internal var discounts: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.allPayload.discountsPayload?
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/all/credits`.
+                            @available(*, deprecated)
                             internal struct creditsPayload: Codable, Hashable, Sendable {
                                 /// Total credit amount
                                 ///
@@ -12258,16 +13303,17 @@ internal enum Operations {
                                     case expiresAt
                                 }
                             }
-                            /// Available credit entitlements
+                            /// Deprecated. Not populated; reserved. Never present in a response.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/entitlements/server/GET/responses/200/content/json/all/credits`.
+                            @available(*, deprecated)
                             internal var credits: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.allPayload.creditsPayload?
                             /// Creates a new `allPayload`.
                             ///
                             /// - Parameters:
-                            ///   - freeTrial: Free trial entitlement details
-                            ///   - discounts: Available discount entitlements
-                            ///   - credits: Available credit entitlements
+                            ///   - freeTrial: Active free trial. Omitted once expiresAt has passed.
+                            ///   - discounts: Deprecated. Not populated; reserved. Never present in a response.
+                            ///   - credits: Deprecated. Not populated; reserved. Never present in a response.
                             internal init(
                                 freeTrial: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.allPayload.freeTrialPayload? = nil,
                                 discounts: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_entitlements_sol_server.Output.Ok.Body.jsonPayload.allPayload.discountsPayload? = nil,
@@ -13404,7 +14450,13 @@ internal enum Operations {
                             /// No SDUI variant available
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/ui-config/GET/responses/200/content/json/value2/sduiConfig`.
-                            internal var sduiConfig: OpenAPIRuntime.OpenAPIValueContainer?
+                            internal enum sduiConfigPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case _empty = ""
+                            }
+                            /// No SDUI variant available
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/ui-config/GET/responses/200/content/json/value2/sduiConfig`.
+                            internal var sduiConfig: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_ui_hyphen_config.Output.Ok.Body.jsonPayload.Value2Payload.sduiConfigPayload?
                             /// Reason why no variant is available
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/ui-config/GET/responses/200/content/json/value2/message`.
@@ -13548,7 +14600,7 @@ internal enum Operations {
                             ///   - locale: Resolved locale served in this response (language-only, e.g. 'es'). Absent on pre-localization responses.
                             internal init(
                                 success: Swift.Bool,
-                                sduiConfig: OpenAPIRuntime.OpenAPIValueContainer? = nil,
+                                sduiConfig: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_ui_hyphen_config.Output.Ok.Body.jsonPayload.Value2Payload.sduiConfigPayload? = nil,
                                 message: Swift.String,
                                 remoteConfig: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_ui_hyphen_config.Output.Ok.Body.jsonPayload.Value2Payload.remoteConfigPayload,
                                 locale: Swift.String? = nil
@@ -13851,7 +14903,7 @@ internal enum Operations {
             }
         }
     }
-    /// Get unified SDK configuration including SDUI, entitlements, experiments, and remote config. This endpoint replaces /ui-config with a cleaner structure. Entitlement mode is implicit: if entitlements.iap.productId exists, use IAP mode; otherwise use Native mode. Pass `useCase` to configure a surface other than churn-intervention; the response echoes it as ui.useCase. `demoVariant` names an SDUI variant to serve for this request. It is honoured on a TEST key (pk_test_*) for any app, and on a live key only for Encore's own demo apps; for every other app it is ignored silently (never an error). It exists for demos and previews: Encore's own demo pages, and a publisher who wants to see the other variants against their own test key. `placementId` selects a variant an admin pinned to that placement, in `ui` only; any label without a pin resolves as before. `trigger` makes this a trigger component request (GiftsButton, ClaimReminder): `useCase` is then required and is the real use case it serves, `layout` pins a look and `autoOpen=off` opts the mount out of looks that open the sheet by itself (any other present value also reads as off); a missing useCase or a malformed trigger or layout is a 400. Without `trigger`, `layout` and `autoOpen` are ignored. Requesting a surface is all it takes to be served it — no setup call is required. A surface Encore has explicitly switched off for this app, or one with no variant available, returns ui.template: null — clients must no-op, never reuse another use case's template.
+    /// Get unified SDK configuration including SDUI, entitlements, experiments, and remote config. This endpoint replaces /ui-config with a cleaner structure. Entitlement mode is implicit: if entitlements.iap.productId exists, use IAP mode; otherwise use Native mode. Pass `useCase` to configure a surface other than churn-intervention; the response echoes it as ui.useCase. `demoVariant` names an SDUI variant to serve for this request. It is honoured on a TEST key (pk_test_*) for any app, and on a live key only for Encore's own demo apps; for every other app it is ignored silently (never an error). It exists for demos and previews: Encore's own demo pages, and a publisher who wants to see the other variants against their own test key. `placementId` selects a variant an admin pinned to that placement, in `ui` only; any label without a pin resolves as before. `sceneLevel` is the scene level the SDK can draw and `sceneCaps` the named capabilities its engine draws; a 3D variant the client cannot meet even at its easiest tier (a scene's server-side `downlevel`) is served as its use case's default, one it meets at a lower tier is sent that tier (`ui.intendedVariantId` names it, `ui.fallbackReason` says which), one the client meets carries that default as `ui.fallback`, and any bad value reads as 0 or none, never a 4xx. `trigger` makes this a trigger component request (GiftsButton, ClaimReminder): `useCase` is then required and is the real use case it serves, `layout` pins a look and `autoOpen=off` opts the mount out of looks that open the sheet by itself (any other present value also reads as off); a missing useCase or a malformed trigger or layout is a 400. Without `trigger`, `layout` and `autoOpen` are ignored. Requesting a surface is all it takes to be served it — no setup call is required. A surface Encore has explicitly switched off for this app, or one with no variant available, returns ui.template: null — clients must no-op, never reuse another use case's template.
     ///
     /// - Remark: HTTP `GET /publisher/sdk/v1/config`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/config/get`.
@@ -13868,7 +14920,7 @@ internal enum Operations {
                 ///
                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/query/sdkVersion`.
                 internal var sdkVersion: Swift.String
-                /// Optional language hint (e.g. 'es'). Overrides the Accept-Language header; region subtags are stripped.
+                /// Optional language hint (e.g. 'es'). Overrides the Accept-Language header; only the language subtag is used (ars and arb as ar, cmn as zh), except that a Traditional Chinese tag (Hant script, or TW, HK or MO with no Hans script) never matches zh, which is Simplified.
                 ///
                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/query/language`.
                 internal var language: Swift.String?
@@ -13901,6 +14953,14 @@ internal enum Operations {
                 ///
                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/query/autoOpen`.
                 internal var autoOpen: Swift.String?
+                /// Trigger requests only (ignored otherwise), SDK 2.8.0+: the modes this mount can draw, a comma list of inline, popup, halfSheet, fullScreen. Absent means inline only (every SDK before 2.8.0). Unknown values are dropped, never a 400. A look whose `presentation` is not listed is never served: a placement pin or an experiment arm in such a mode is answered with its `slot.inlineLayout` companion (same ids, same arm) or, without one, template null with `step: noCompanion` (still enrolled, `experimentId` kept; the step keeps it from reading as a holdout); every other path skips it. A list with no inline (the claim handle's present()) gets template null when no presented look qualifies.
+                ///
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/query/presentations`.
+                internal var presentations: Swift.String?
+                /// GiftsButton requests only (ignored otherwise), SDK 2.8.0+: the device's local calendar date, yyyy-MM-dd in the device's time zone. The server keeps the gift day count per user: it adds one when this date is after the last counted one, and serves the same count on the same day. A look with behavior.daySequence is answered with its layout for that day (loop or hold after the last), and the count goes back as ui.dayIndex. A date more than one day from the server's UTC date reads the stored count and writes nothing. Malformed or not a calendar date: dropped, never a 400.
+                ///
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/query/localDate`.
+                internal var localDate: Swift.String?
                 /// GiftsButton requests without a layout pin only (ignored otherwise): Distinct local days this placement's button counted an impression, before this request; 0 to 30. Part of the exposure tally the served look's behavior.ifIgnored reads (seenDays, taps and firstSeenDaysAgo are required for it). A value that is not a whole number in range is dropped, never a 400.
                 ///
                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/query/seenDays`.
@@ -13929,18 +14989,28 @@ internal enum Operations {
                 ///
                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/query/placementId`.
                 internal var placementId: Swift.String?
+                /// The highest `scene` element level this SDK can draw, e.g. '1'. Optional; absent means 0, as every SDK before the scene engine. A 3D variant (a file holding a `scene` element) is sent only to a client that meets it: at or above each scene's level with every capability it `requires` in `sceneCaps`. A scene may carry a lower tier (`downlevel`, never sent): a client that meets only that tier is sent the tier in the scene's place, so the floor is each scene's easiest tier. Otherwise `ui` and each `useCases` entry carry the use case's default variant instead, with `intendedVariantId` and `fallbackReason`. When sent, the 3D variant carries the default as `fallback`. With SDUI experiments on, an experiment with a 3D arm admits only a client that meets every 3D arm's floor. A value that is not plain digits (empty, negative, '1e9', text) reads as 0, and one above 1000 reads as 1000. Never a 4xx on any input.
+                ///
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/query/sceneLevel`.
+                internal var sceneLevel: Swift.String?
+                /// The named scene capabilities this SDK's engine draws, comma-separated, e.g. 'bloom,normalMap'. Optional; absent means none. A 3D variant is sent only when the client's sceneLevel meets each scene's level AND every capability it `requires` is listed here, at the best tier that holds (see sceneLevel); otherwise `ui` and each `useCases` entry carry the default with `fallbackReason` `sdk_level` (level short) or `sdk_capability`. Names are trimmed; unknown names are ignored; only the first 32 entries are read and an entry over 32 characters is ignored. A repeated param takes the first. Never a 4xx on any input.
+                ///
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/query/sceneCaps`.
+                internal var sceneCaps: Swift.String?
                 /// Creates a new `Query`.
                 ///
                 /// - Parameters:
                 ///   - userId: User ID for deterministic variant/cohort assignment
                 ///   - sdkVersion: SDK version for compatibility filtering
-                ///   - language: Optional language hint (e.g. 'es'). Overrides the Accept-Language header; region subtags are stripped.
+                ///   - language: Optional language hint (e.g. 'es'). Overrides the Accept-Language header; only the language subtag is used (ars and arb as ar, cmn as zh), except that a Traditional Chinese tag (Hant script, or TW, HK or MO with no Hans script) never matches zh, which is Simplified.
                 ///   - useCase: Which Encore surface is being configured. Omit for today's behaviour. Requesting a surface is all it takes to be served it — no setup call is required. A surface Encore has explicitly switched off for this app, or one with no variant available, resolves to template: null — it NEVER falls back to another use case's template.
                 ///   - demoVariant: Demos and previews only. The SDUI variant file stem to serve for this request, e.g. 'giftUnwrap'. Honoured on a TEST key (pk_test_*) for any app. On a live key it is honoured only for Encore's own demo apps; for every other app it is ignored silently and resolution is unchanged, never an error. On a trigger request with autoOpen=off, an honoured look that opens the sheet by itself is served with behavior.autoOpen 'off'. Intended for Encore's internal demos and for a publisher previewing the other variants against their own test key. An honoured value bypasses app targeting, experiments and arm weights, and WIDENS the status filter from 'active' to 'active' or 'valid' — the filter is widened, not removed, so a draft, testing, invalid or archived variant is still refused. The use-case partition, the per-app kill switch and the SDK version gate all still apply. Note that a test key also serves the demo campaign catalog rather than live advertiser inventory, and tags the request as test traffic in analytics.
                 ///   - trigger: Present = a trigger component request (GiftsButton, ClaimReminder, customClaim): the camelCase trigger id, e.g. 'giftsButton'. Absent = a sheet request, unchanged. `useCase` is then REQUIRED and names the real use case the trigger serves (a missing useCase or a malformed trigger is a 400). The response's `ui.template` is that trigger's config (`ui.template.trigger` equals this id) or null, and `ui.useCase` echoes the requested use case. Its `root` is an SDUI element tree the SDK draws inline at `root`'s `style.frame.height` (the trigger's height), filling `${...}` from `ui.template.strings` and host values. customClaim (the custom-UI handle, which draws the app's own view) is answered with a rules-only look: layout 'behavior', no `root` or strings, minimal `ui.values`. `ui.template.behavior` names the look's step rules; `behavior.autoOpen` 'on' (an experiment arm only) opens the sheet once by itself, then draws the same look. A holdout carries `ui.experimentId` beside a null template, and `useCases` is always empty.
                 ///   - layout: Trigger requests only (ignored otherwise): pin the look, a camelCase layout name such as 'card' or 'pill' (malformed = 400). Serves the trigger's variant file marked pin for that layout, never enrolls in an experiment, and returns template null when there is none.
                 ///   - state: Trigger requests only (ignored otherwise): what happened on the device. 'claimOpen' = an eligible open claim; 'completed' = an offer finished on this local day, none claimed since, its thanks not tapped. The served look's behavior then picks the step's look: claimOpen on a gifts button whose behavior.afterClaim is showReminder is answered with the reminder look (ui.template.trigger claimReminder); completed applies behavior.afterComplete (gifts serves the look, hide serves template null, thanks serves the trigger's thanks look). Any other value is served as no state, and customClaim ignores every state (the device applies its rules).
                 ///   - autoOpen: Trigger requests only (ignored otherwise): the mount's opt-out from looks that open the sheet by itself. Send 'off', and only when the mount forbids it; absent means allowed. Any other present value (another case, empty, repeated) is read as 'off', never as allowed, and is never a 400. With it, an experiment with any arm whose behavior.autoOpen is 'on', or whose file cannot be read, is skipped (the request gets the trigger's default look, never a lower experiment, and records no assignment), and any look served to the request carries behavior.autoOpen 'off'.
+                ///   - presentations: Trigger requests only (ignored otherwise), SDK 2.8.0+: the modes this mount can draw, a comma list of inline, popup, halfSheet, fullScreen. Absent means inline only (every SDK before 2.8.0). Unknown values are dropped, never a 400. A look whose `presentation` is not listed is never served: a placement pin or an experiment arm in such a mode is answered with its `slot.inlineLayout` companion (same ids, same arm) or, without one, template null with `step: noCompanion` (still enrolled, `experimentId` kept; the step keeps it from reading as a holdout); every other path skips it. A list with no inline (the claim handle's present()) gets template null when no presented look qualifies.
+                ///   - localDate: GiftsButton requests only (ignored otherwise), SDK 2.8.0+: the device's local calendar date, yyyy-MM-dd in the device's time zone. The server keeps the gift day count per user: it adds one when this date is after the last counted one, and serves the same count on the same day. A look with behavior.daySequence is answered with its layout for that day (loop or hold after the last), and the count goes back as ui.dayIndex. A date more than one day from the server's UTC date reads the stored count and writes nothing. Malformed or not a calendar date: dropped, never a 400.
                 ///   - seenDays: GiftsButton requests without a layout pin only (ignored otherwise): Distinct local days this placement's button counted an impression, before this request; 0 to 30. Part of the exposure tally the served look's behavior.ifIgnored reads (seenDays, taps and firstSeenDaysAgo are required for it). A value that is not a whole number in range is dropped, never a 400.
                 ///   - seenCount: GiftsButton requests without a layout pin only (ignored otherwise): Mounts at this placement whose impression fired, before this request; 0 to 5. Not used by today's rule. Part of the exposure tally the served look's behavior.ifIgnored reads (seenDays, taps and firstSeenDaysAgo are required for it). A value that is not a whole number in range is dropped, never a 400.
                 ///   - taps: GiftsButton requests without a layout pin only (ignored otherwise): User taps on the button (auto pops do not count); 0 to 3. Part of the exposure tally the served look's behavior.ifIgnored reads (seenDays, taps and firstSeenDaysAgo are required for it). A value that is not a whole number in range is dropped, never a 400.
@@ -13948,6 +15018,8 @@ internal enum Operations {
                 ///   - lastTapDaysAgo: GiftsButton requests without a layout pin only (ignored otherwise): Local days since the last user tap, absent when never tapped; 0 to 60. Not used by today's rule. Part of the exposure tally the served look's behavior.ifIgnored reads (seenDays, taps and firstSeenDaysAgo are required for it). A value that is not a whole number in range is dropped, never a 400.
                 ///   - nudges: GiftsButton requests without a layout pin only (ignored otherwise): ifIgnored answers this device already showed at this placement; 0 to 3, absent reads 0. Part of the exposure tally the served look's behavior.ifIgnored reads (seenDays, taps and firstSeenDaysAgo are required for it). A value that is not a whole number in range is dropped, never a 400.
                 ///   - placementId: The publisher's placement label for the surface being configured, e.g. 'email_code'. Optional. When an admin has pinned an SDUI variant to this (app, placement), `ui` serves that variant instead of the experiment assignment, provided it is active or valid, matches the requested use case and passes its SDK version gate and app targeting. Otherwise, and for any label with no pin, resolution is unchanged. Never a 4xx on any input. Applies to `ui` only; the `useCases` prefetch block is never pinned.
+                ///   - sceneLevel: The highest `scene` element level this SDK can draw, e.g. '1'. Optional; absent means 0, as every SDK before the scene engine. A 3D variant (a file holding a `scene` element) is sent only to a client that meets it: at or above each scene's level with every capability it `requires` in `sceneCaps`. A scene may carry a lower tier (`downlevel`, never sent): a client that meets only that tier is sent the tier in the scene's place, so the floor is each scene's easiest tier. Otherwise `ui` and each `useCases` entry carry the use case's default variant instead, with `intendedVariantId` and `fallbackReason`. When sent, the 3D variant carries the default as `fallback`. With SDUI experiments on, an experiment with a 3D arm admits only a client that meets every 3D arm's floor. A value that is not plain digits (empty, negative, '1e9', text) reads as 0, and one above 1000 reads as 1000. Never a 4xx on any input.
+                ///   - sceneCaps: The named scene capabilities this SDK's engine draws, comma-separated, e.g. 'bloom,normalMap'. Optional; absent means none. A 3D variant is sent only when the client's sceneLevel meets each scene's level AND every capability it `requires` is listed here, at the best tier that holds (see sceneLevel); otherwise `ui` and each `useCases` entry carry the default with `fallbackReason` `sdk_level` (level short) or `sdk_capability`. Names are trimmed; unknown names are ignored; only the first 32 entries are read and an entry over 32 characters is ignored. A repeated param takes the first. Never a 4xx on any input.
                 internal init(
                     userId: Swift.String,
                     sdkVersion: Swift.String,
@@ -13958,13 +15030,17 @@ internal enum Operations {
                     layout: Swift.String? = nil,
                     state: Swift.String? = nil,
                     autoOpen: Swift.String? = nil,
+                    presentations: Swift.String? = nil,
+                    localDate: Swift.String? = nil,
                     seenDays: Swift.String? = nil,
                     seenCount: Swift.String? = nil,
                     taps: Swift.String? = nil,
                     firstSeenDaysAgo: Swift.String? = nil,
                     lastTapDaysAgo: Swift.String? = nil,
                     nudges: Swift.String? = nil,
-                    placementId: Swift.String? = nil
+                    placementId: Swift.String? = nil,
+                    sceneLevel: Swift.String? = nil,
+                    sceneCaps: Swift.String? = nil
                 ) {
                     self.userId = userId
                     self.sdkVersion = sdkVersion
@@ -13975,6 +15051,8 @@ internal enum Operations {
                     self.layout = layout
                     self.state = state
                     self.autoOpen = autoOpen
+                    self.presentations = presentations
+                    self.localDate = localDate
                     self.seenDays = seenDays
                     self.seenCount = seenCount
                     self.taps = taps
@@ -13982,6 +15060,8 @@ internal enum Operations {
                     self.lastTapDaysAgo = lastTapDaysAgo
                     self.nudges = nudges
                     self.placementId = placementId
+                    self.sceneLevel = sceneLevel
+                    self.sceneCaps = sceneCaps
                 }
             }
             internal var query: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Input.Query
@@ -14041,7 +15121,7 @@ internal enum Operations {
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/variantName`.
                             internal var variantName: Swift.String?
-                            /// Trigger responses only: set when the look served (or template null) was chosen by a behavior for the request's `state`, or by the look's behavior.ifIgnored for a gifts button's exposure tally (a non-clicker). Values today: afterClaim, afterComplete, ifIgnored; more may be added, and an SDK treats a value it does not know as no step. With template null and an experimentId, it tells a behavior's hide apart from a holdout (an unknown step with template null is reported as reason unknown_step). Stamp it as step on the trigger events.
+                            /// Trigger responses only: set when the look served (or template null) was chosen by a behavior for the request's `state`, or by the look's behavior.ifIgnored for a gifts button's exposure tally (a non-clicker), or by the server: noCompanion (SDK 2.8.0) with template null when the chosen look (a pin or an arm) is in a mode this mount's presentations does not list and names no servable slot.inlineLayout, so a 2.8.0 SDK draws nothing and sends nothing. Values today: afterClaim, afterComplete, ifIgnored, noCompanion; more may be added, and an SDK treats a value it does not know as no step. With template null and an experimentId, it tells a behavior's hide or a noCompanion answer apart from a holdout (an unknown step with template null is reported as reason unknown_step). Stamp it as step on the trigger events.
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/step`.
                             internal var step: Swift.String?
@@ -14049,6 +15129,10 @@ internal enum Operations {
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/stepExperimentId`.
                             internal var stepExperimentId: Swift.String?
+                            /// GiftsButton responses to a request with a well-formed localDate only (SDK 2.8.0+): the server's gift day count this request served, 1 to 999, whatever the gifts button served (a held-out user and a null template included). Absent when the request had no valid localDate, the count was unavailable, or the answer is the ClaimReminder drawn in the gifts button's spot (a claimOpen step); never 0. Stamp it as day_index on the trigger events for the mount this response drew.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/dayIndex`.
+                            internal var dayIndex: Swift.Int?
                             /// Minimum SDK version for this variant
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/minSdkVersion`.
@@ -14330,6 +15414,30 @@ internal enum Operations {
                                 ///
                                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/values/media`.
                                 internal var media: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.valuesPayload.mediaPayload
+                                /// Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/values/skin`.
+                                internal struct skinPayload: Codable, Hashable, Sendable {
+                                    /// A container of undocumented properties.
+                                    internal var additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer]
+                                    /// Creates a new `skinPayload`.
+                                    ///
+                                    /// - Parameters:
+                                    ///   - additionalProperties: A container of undocumented properties.
+                                    internal init(additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer] = .init()) {
+                                        self.additionalProperties = additionalProperties
+                                    }
+                                    internal init(from decoder: any Decoder) throws {
+                                        additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                    }
+                                    internal func encode(to encoder: any Encoder) throws {
+                                        try encoder.encodeAdditionalProperties(additionalProperties)
+                                    }
+                                }
+                                /// Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/values/skin`.
+                                internal var skin: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.valuesPayload.skinPayload?
                                 /// Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
                                 ///
                                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/values/strings`.
@@ -14433,18 +15541,21 @@ internal enum Operations {
                                 ///   - text: Text values for template substitution
                                 ///   - appearance: Appearance values
                                 ///   - media: Media values (imagery URLs)
+                                ///   - skin: Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
                                 ///   - strings: Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
                                 ///   - plurals: Count-dependent SDK strings (e.g. 'unit.month'), translated into the response `locale`, by string id. Same id namespace as `strings`; an id appears in only one of the two. Same fallback rules as `strings`.
                                 internal init(
                                     text: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.valuesPayload.textPayload,
                                     appearance: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.valuesPayload.appearancePayload,
                                     media: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.valuesPayload.mediaPayload,
+                                    skin: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.valuesPayload.skinPayload? = nil,
                                     strings: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.valuesPayload.stringsPayload? = nil,
                                     plurals: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.valuesPayload.pluralsPayload? = nil
                                 ) {
                                     self.text = text
                                     self.appearance = appearance
                                     self.media = media
+                                    self.skin = skin
                                     self.strings = strings
                                     self.plurals = plurals
                                 }
@@ -14452,6 +15563,7 @@ internal enum Operations {
                                     case text
                                     case appearance
                                     case media
+                                    case skin
                                     case strings
                                     case plurals
                                 }
@@ -14460,35 +15572,539 @@ internal enum Operations {
                             ///
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/values`.
                             internal var values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.valuesPayload
+                            /// Set when the server did not send a 3D variant because the client's sceneLevel is below it or sceneCaps lacks a capability it requires: the 3D variant's id, the one assigned. variantId is then the default's, sent in its place, or null with template null when the use case has no default to send. Stamp it as intended_variant_id on events beside variant_id.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/intendedVariantId`.
+                            internal var intendedVariantId: Swift.String?
+                            /// Beside intendedVariantId: why the 3D variant was not sent: `sdk_level` (sceneLevel below it) or `sdk_capability` (a required capability not in sceneCaps); more may be added. Stamp it as scene_fallback_reason with stage `server`.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallbackReason`.
+                            internal var fallbackReason: Swift.String?
+                            /// Set beside a 3D variant: the use case's default, to draw without another request when this device cannot draw the 3D variant (low RAM, art failed, Reduce Motion, ...). Also set beside a 2D variant that embedded offer rows cannot draw (it tags no offerBlock, or on web it is a surface web draws by name), with a default they can draw: embedded rows draw the default's offer block in its place, and the sheet still draws the variant. Absent when the use case has no servable default; a device that cannot draw the 3D variant, or embedded rows for a 2D variant that cannot embed, then draw nothing.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback`.
+                            internal struct fallbackPayload: Codable, Hashable, Sendable {
+                                /// The default variant's id. Send it as the claim's variantId and as variant_id on events when it is drawn.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/variantId`.
+                                internal var variantId: Swift.String
+                                /// The default variant's name.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/variantName`.
+                                internal var variantName: Swift.String
+                                /// The default variant's minimum SDK version, as on `ui.minSdkVersion`.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/minSdkVersion`.
+                                internal var minSdkVersion: Swift.String?
+                                /// The default variant's template, localized and prepared exactly as `ui.template` would be.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/template`.
+                                internal struct templatePayload: Codable, Hashable, Sendable {
+                                    /// A container of undocumented properties.
+                                    internal var additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer]
+                                    /// Creates a new `templatePayload`.
+                                    ///
+                                    /// - Parameters:
+                                    ///   - additionalProperties: A container of undocumented properties.
+                                    internal init(additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer] = .init()) {
+                                        self.additionalProperties = additionalProperties
+                                    }
+                                    internal init(from decoder: any Decoder) throws {
+                                        additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                    }
+                                    internal func encode(to encoder: any Encoder) throws {
+                                        try encoder.encodeAdditionalProperties(additionalProperties)
+                                    }
+                                }
+                                /// The default variant's template, localized and prepared exactly as `ui.template` would be.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/template`.
+                                internal var template: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.templatePayload
+                                /// Values for this template, from its own default copy. Served strings and plurals are only in `ui.values`; inherit them from there.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values`.
+                                internal struct valuesPayload: Codable, Hashable, Sendable {
+                                    /// Text values for template substitution
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text`.
+                                    internal struct textPayload: Codable, Hashable, Sendable {
+                                        /// App name for ${appName} substitution
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/appName`.
+                                        internal var appName: Swift.String?
+                                        /// Main title text
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/title`.
+                                        internal var title: Swift.String?
+                                        /// Subtitle text
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/subtitle`.
+                                        internal var subtitle: Swift.String?
+                                        /// Offer description text
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/offerDescription`.
+                                        internal var offerDescription: Swift.String?
+                                        /// Instructions title
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/instructionsTitle`.
+                                        internal var instructionsTitle: Swift.String?
+                                        /// Last step header text
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/lastStepHeader`.
+                                        internal var lastStepHeader: Swift.String?
+                                        /// Last step description
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/lastStepDescription`.
+                                        internal var lastStepDescription: Swift.String?
+                                        /// Credit claimed title
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/creditClaimedTitle`.
+                                        internal var creditClaimedTitle: Swift.String?
+                                        /// Credit claimed subtitle
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/creditClaimedSubtitle`.
+                                        internal var creditClaimedSubtitle: Swift.String?
+                                        /// Apply credits button text
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/applyCreditsButton`.
+                                        internal var applyCreditsButton: Swift.String?
+                                        /// Accent title text
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/accentTitle`.
+                                        internal var accentTitle: Swift.String?
+                                        /// Custom headline text for SDUI variant (falls back to title)
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/customHeadline`.
+                                        internal var customHeadline: Swift.String?
+                                        /// Custom subheadline text for SDUI variant (falls back to subtitle)
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/customSubheadline`.
+                                        internal var customSubheadline: Swift.String?
+                                        /// Headline for the reward template. NON-NULL whenever ui.useCase is 'post-action-reward' — the template references ${rewardHeadline} unconditionally and the substitution engine leaves an unresolved token visible on screen. Resolution: app_use_cases.headline, else the shipped default.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/rewardHeadline`.
+                                        internal var rewardHeadline: Swift.String?
+                                        /// Subheadline for the reward template. NON-NULL whenever ui.useCase is 'post-action-reward', for the same reason as rewardHeadline — the template references ${rewardSubheadline} unconditionally. Resolution: app_use_cases.subheadline, else the shipped default.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/rewardSubheadline`.
+                                        internal var rewardSubheadline: Swift.String?
+                                        /// Primary button label for the reward template. Resolution: the variant's own defaultCopy.cta. Null when the variant declares none, in which case its template carries a literal instead. An SDK that predates this field receives the wording inlined in the template, not a token.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/rewardCta`.
+                                        internal var rewardCta: Swift.String?
+                                        /// Decline button label for the reward template. Same resolution and same null meaning as rewardCta.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/rewardDecline`.
+                                        internal var rewardDecline: Swift.String?
+                                        /// Badge on the highlighted offer card, e.g. 'Most claimed'. Same resolution and same null meaning as rewardCta.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/rewardBadge`.
+                                        internal var rewardBadge: Swift.String?
+                                        /// Label on the card that opens the rest of the offer list, e.g. 'Show more gifts'. Same resolution and same null meaning as rewardCta.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/rewardMoreGifts`.
+                                        internal var rewardMoreGifts: Swift.String?
+                                        /// Header above the rest of the offer list, e.g. 'Other gifts'. Same resolution and same null meaning as rewardCta.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text/rewardOtherGifts`.
+                                        internal var rewardOtherGifts: Swift.String?
+                                        /// Creates a new `textPayload`.
+                                        ///
+                                        /// - Parameters:
+                                        ///   - appName: App name for ${appName} substitution
+                                        ///   - title: Main title text
+                                        ///   - subtitle: Subtitle text
+                                        ///   - offerDescription: Offer description text
+                                        ///   - instructionsTitle: Instructions title
+                                        ///   - lastStepHeader: Last step header text
+                                        ///   - lastStepDescription: Last step description
+                                        ///   - creditClaimedTitle: Credit claimed title
+                                        ///   - creditClaimedSubtitle: Credit claimed subtitle
+                                        ///   - applyCreditsButton: Apply credits button text
+                                        ///   - accentTitle: Accent title text
+                                        ///   - customHeadline: Custom headline text for SDUI variant (falls back to title)
+                                        ///   - customSubheadline: Custom subheadline text for SDUI variant (falls back to subtitle)
+                                        ///   - rewardHeadline: Headline for the reward template. NON-NULL whenever ui.useCase is 'post-action-reward' — the template references ${rewardHeadline} unconditionally and the substitution engine leaves an unresolved token visible on screen. Resolution: app_use_cases.headline, else the shipped default.
+                                        ///   - rewardSubheadline: Subheadline for the reward template. NON-NULL whenever ui.useCase is 'post-action-reward', for the same reason as rewardHeadline — the template references ${rewardSubheadline} unconditionally. Resolution: app_use_cases.subheadline, else the shipped default.
+                                        ///   - rewardCta: Primary button label for the reward template. Resolution: the variant's own defaultCopy.cta. Null when the variant declares none, in which case its template carries a literal instead. An SDK that predates this field receives the wording inlined in the template, not a token.
+                                        ///   - rewardDecline: Decline button label for the reward template. Same resolution and same null meaning as rewardCta.
+                                        ///   - rewardBadge: Badge on the highlighted offer card, e.g. 'Most claimed'. Same resolution and same null meaning as rewardCta.
+                                        ///   - rewardMoreGifts: Label on the card that opens the rest of the offer list, e.g. 'Show more gifts'. Same resolution and same null meaning as rewardCta.
+                                        ///   - rewardOtherGifts: Header above the rest of the offer list, e.g. 'Other gifts'. Same resolution and same null meaning as rewardCta.
+                                        internal init(
+                                            appName: Swift.String? = nil,
+                                            title: Swift.String? = nil,
+                                            subtitle: Swift.String? = nil,
+                                            offerDescription: Swift.String? = nil,
+                                            instructionsTitle: Swift.String? = nil,
+                                            lastStepHeader: Swift.String? = nil,
+                                            lastStepDescription: Swift.String? = nil,
+                                            creditClaimedTitle: Swift.String? = nil,
+                                            creditClaimedSubtitle: Swift.String? = nil,
+                                            applyCreditsButton: Swift.String? = nil,
+                                            accentTitle: Swift.String? = nil,
+                                            customHeadline: Swift.String? = nil,
+                                            customSubheadline: Swift.String? = nil,
+                                            rewardHeadline: Swift.String? = nil,
+                                            rewardSubheadline: Swift.String? = nil,
+                                            rewardCta: Swift.String? = nil,
+                                            rewardDecline: Swift.String? = nil,
+                                            rewardBadge: Swift.String? = nil,
+                                            rewardMoreGifts: Swift.String? = nil,
+                                            rewardOtherGifts: Swift.String? = nil
+                                        ) {
+                                            self.appName = appName
+                                            self.title = title
+                                            self.subtitle = subtitle
+                                            self.offerDescription = offerDescription
+                                            self.instructionsTitle = instructionsTitle
+                                            self.lastStepHeader = lastStepHeader
+                                            self.lastStepDescription = lastStepDescription
+                                            self.creditClaimedTitle = creditClaimedTitle
+                                            self.creditClaimedSubtitle = creditClaimedSubtitle
+                                            self.applyCreditsButton = applyCreditsButton
+                                            self.accentTitle = accentTitle
+                                            self.customHeadline = customHeadline
+                                            self.customSubheadline = customSubheadline
+                                            self.rewardHeadline = rewardHeadline
+                                            self.rewardSubheadline = rewardSubheadline
+                                            self.rewardCta = rewardCta
+                                            self.rewardDecline = rewardDecline
+                                            self.rewardBadge = rewardBadge
+                                            self.rewardMoreGifts = rewardMoreGifts
+                                            self.rewardOtherGifts = rewardOtherGifts
+                                        }
+                                        internal enum CodingKeys: String, CodingKey {
+                                            case appName
+                                            case title
+                                            case subtitle
+                                            case offerDescription
+                                            case instructionsTitle
+                                            case lastStepHeader
+                                            case lastStepDescription
+                                            case creditClaimedTitle
+                                            case creditClaimedSubtitle
+                                            case applyCreditsButton
+                                            case accentTitle
+                                            case customHeadline
+                                            case customSubheadline
+                                            case rewardHeadline
+                                            case rewardSubheadline
+                                            case rewardCta
+                                            case rewardDecline
+                                            case rewardBadge
+                                            case rewardMoreGifts
+                                            case rewardOtherGifts
+                                        }
+                                    }
+                                    /// Text values for template substitution
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/text`.
+                                    internal var text: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.textPayload
+                                    /// Appearance values
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/appearance`.
+                                    internal struct appearancePayload: Codable, Hashable, Sendable {
+                                        /// Appearance mode
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/appearance/mode`.
+                                        internal enum modePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                            case light = "light"
+                                            case dark = "dark"
+                                            case auto = "auto"
+                                        }
+                                        /// Appearance mode
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/appearance/mode`.
+                                        internal var mode: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.appearancePayload.modePayload?
+                                        /// Primary accent color (hex)
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/appearance/accentColor`.
+                                        internal var accentColor: Swift.String?
+                                        /// Accent title color (hex)
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/appearance/accentTitleColor`.
+                                        internal var accentTitleColor: Swift.String?
+                                        /// Creates a new `appearancePayload`.
+                                        ///
+                                        /// - Parameters:
+                                        ///   - mode: Appearance mode
+                                        ///   - accentColor: Primary accent color (hex)
+                                        ///   - accentTitleColor: Accent title color (hex)
+                                        internal init(
+                                            mode: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.appearancePayload.modePayload? = nil,
+                                            accentColor: Swift.String? = nil,
+                                            accentTitleColor: Swift.String? = nil
+                                        ) {
+                                            self.mode = mode
+                                            self.accentColor = accentColor
+                                            self.accentTitleColor = accentTitleColor
+                                        }
+                                        internal enum CodingKeys: String, CodingKey {
+                                            case mode
+                                            case accentColor
+                                            case accentTitleColor
+                                        }
+                                    }
+                                    /// Appearance values
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/appearance`.
+                                    internal var appearance: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.appearancePayload
+                                    /// Media values (imagery URLs)
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/media`.
+                                    internal struct mediaPayload: Codable, Hashable, Sendable {
+                                        /// App icon URL (App Store artwork for mobile apps, fetched favicon for web apps). Web SDK uses it as the default host logo when display.logoUrl is not set.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/media/appstoreIcon`.
+                                        internal var appstoreIcon: Swift.String?
+                                        /// Creates a new `mediaPayload`.
+                                        ///
+                                        /// - Parameters:
+                                        ///   - appstoreIcon: App icon URL (App Store artwork for mobile apps, fetched favicon for web apps). Web SDK uses it as the default host logo when display.logoUrl is not set.
+                                        internal init(appstoreIcon: Swift.String? = nil) {
+                                            self.appstoreIcon = appstoreIcon
+                                        }
+                                        internal enum CodingKeys: String, CodingKey {
+                                            case appstoreIcon
+                                        }
+                                    }
+                                    /// Media values (imagery URLs)
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/media`.
+                                    internal var media: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.mediaPayload
+                                    /// Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/skin`.
+                                    internal struct skinPayload: Codable, Hashable, Sendable {
+                                        /// A container of undocumented properties.
+                                        internal var additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer]
+                                        /// Creates a new `skinPayload`.
+                                        ///
+                                        /// - Parameters:
+                                        ///   - additionalProperties: A container of undocumented properties.
+                                        internal init(additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer] = .init()) {
+                                            self.additionalProperties = additionalProperties
+                                        }
+                                        internal init(from decoder: any Decoder) throws {
+                                            additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                        }
+                                        internal func encode(to encoder: any Encoder) throws {
+                                            try encoder.encodeAdditionalProperties(additionalProperties)
+                                        }
+                                    }
+                                    /// Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/skin`.
+                                    internal var skin: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.skinPayload?
+                                    /// Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/strings`.
+                                    internal struct stringsPayload: Codable, Hashable, Sendable {
+                                        /// A container of undocumented properties.
+                                        internal var additionalProperties: [String: Swift.String]
+                                        /// Creates a new `stringsPayload`.
+                                        ///
+                                        /// - Parameters:
+                                        ///   - additionalProperties: A container of undocumented properties.
+                                        internal init(additionalProperties: [String: Swift.String] = .init()) {
+                                            self.additionalProperties = additionalProperties
+                                        }
+                                        internal init(from decoder: any Decoder) throws {
+                                            additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                        }
+                                        internal func encode(to encoder: any Encoder) throws {
+                                            try encoder.encodeAdditionalProperties(additionalProperties)
+                                        }
+                                    }
+                                    /// Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/strings`.
+                                    internal var strings: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.stringsPayload?
+                                    /// Count-dependent SDK strings (e.g. 'unit.month'), translated into the response `locale`, by string id. Same id namespace as `strings`; an id appears in only one of the two. Same fallback rules as `strings`.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/plurals`.
+                                    internal struct pluralsPayload: Codable, Hashable, Sendable {
+                                        /// CLDR plural forms. Pick the form with the locale's plural rules for the count; fall back to `other` when that form is absent. `${count}` is the count placeholder.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/plurals/additionalProperties`.
+                                        internal struct additionalPropertiesPayload: Codable, Hashable, Sendable {
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/plurals/additionalProperties/zero`.
+                                            internal var zero: Swift.String?
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/plurals/additionalProperties/one`.
+                                            internal var one: Swift.String?
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/plurals/additionalProperties/two`.
+                                            internal var two: Swift.String?
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/plurals/additionalProperties/few`.
+                                            internal var few: Swift.String?
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/plurals/additionalProperties/many`.
+                                            internal var many: Swift.String?
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/plurals/additionalProperties/other`.
+                                            internal var other: Swift.String
+                                            /// Creates a new `additionalPropertiesPayload`.
+                                            ///
+                                            /// - Parameters:
+                                            ///   - zero:
+                                            ///   - one:
+                                            ///   - two:
+                                            ///   - few:
+                                            ///   - many:
+                                            ///   - other:
+                                            internal init(
+                                                zero: Swift.String? = nil,
+                                                one: Swift.String? = nil,
+                                                two: Swift.String? = nil,
+                                                few: Swift.String? = nil,
+                                                many: Swift.String? = nil,
+                                                other: Swift.String
+                                            ) {
+                                                self.zero = zero
+                                                self.one = one
+                                                self.two = two
+                                                self.few = few
+                                                self.many = many
+                                                self.other = other
+                                            }
+                                            internal enum CodingKeys: String, CodingKey {
+                                                case zero
+                                                case one
+                                                case two
+                                                case few
+                                                case many
+                                                case other
+                                            }
+                                        }
+                                        /// A container of undocumented properties.
+                                        internal var additionalProperties: [String: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.pluralsPayload.additionalPropertiesPayload]
+                                        /// Creates a new `pluralsPayload`.
+                                        ///
+                                        /// - Parameters:
+                                        ///   - additionalProperties: A container of undocumented properties.
+                                        internal init(additionalProperties: [String: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.pluralsPayload.additionalPropertiesPayload] = .init()) {
+                                            self.additionalProperties = additionalProperties
+                                        }
+                                        internal init(from decoder: any Decoder) throws {
+                                            additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                        }
+                                        internal func encode(to encoder: any Encoder) throws {
+                                            try encoder.encodeAdditionalProperties(additionalProperties)
+                                        }
+                                    }
+                                    /// Count-dependent SDK strings (e.g. 'unit.month'), translated into the response `locale`, by string id. Same id namespace as `strings`; an id appears in only one of the two. Same fallback rules as `strings`.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values/plurals`.
+                                    internal var plurals: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.pluralsPayload?
+                                    /// Creates a new `valuesPayload`.
+                                    ///
+                                    /// - Parameters:
+                                    ///   - text: Text values for template substitution
+                                    ///   - appearance: Appearance values
+                                    ///   - media: Media values (imagery URLs)
+                                    ///   - skin: Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                    ///   - strings: Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
+                                    ///   - plurals: Count-dependent SDK strings (e.g. 'unit.month'), translated into the response `locale`, by string id. Same id namespace as `strings`; an id appears in only one of the two. Same fallback rules as `strings`.
+                                    internal init(
+                                        text: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.textPayload,
+                                        appearance: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.appearancePayload,
+                                        media: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.mediaPayload,
+                                        skin: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.skinPayload? = nil,
+                                        strings: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.stringsPayload? = nil,
+                                        plurals: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload.pluralsPayload? = nil
+                                    ) {
+                                        self.text = text
+                                        self.appearance = appearance
+                                        self.media = media
+                                        self.skin = skin
+                                        self.strings = strings
+                                        self.plurals = plurals
+                                    }
+                                    internal enum CodingKeys: String, CodingKey {
+                                        case text
+                                        case appearance
+                                        case media
+                                        case skin
+                                        case strings
+                                        case plurals
+                                    }
+                                }
+                                /// Values for this template, from its own default copy. Served strings and plurals are only in `ui.values`; inherit them from there.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback/values`.
+                                internal var values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload
+                                /// Creates a new `fallbackPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - variantId: The default variant's id. Send it as the claim's variantId and as variant_id on events when it is drawn.
+                                ///   - variantName: The default variant's name.
+                                ///   - minSdkVersion: The default variant's minimum SDK version, as on `ui.minSdkVersion`.
+                                ///   - template: The default variant's template, localized and prepared exactly as `ui.template` would be.
+                                ///   - values: Values for this template, from its own default copy. Served strings and plurals are only in `ui.values`; inherit them from there.
+                                internal init(
+                                    variantId: Swift.String,
+                                    variantName: Swift.String,
+                                    minSdkVersion: Swift.String? = nil,
+                                    template: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.templatePayload,
+                                    values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload.valuesPayload
+                                ) {
+                                    self.variantId = variantId
+                                    self.variantName = variantName
+                                    self.minSdkVersion = minSdkVersion
+                                    self.template = template
+                                    self.values = values
+                                }
+                                internal enum CodingKeys: String, CodingKey {
+                                    case variantId
+                                    case variantName
+                                    case minSdkVersion
+                                    case template
+                                    case values
+                                }
+                            }
+                            /// Set beside a 3D variant: the use case's default, to draw without another request when this device cannot draw the 3D variant (low RAM, art failed, Reduce Motion, ...). Also set beside a 2D variant that embedded offer rows cannot draw (it tags no offerBlock, or on web it is a surface web draws by name), with a default they can draw: embedded rows draw the default's offer block in its place, and the sheet still draws the variant. Absent when the use case has no servable default; a device that cannot draw the 3D variant, or embedded rows for a 2D variant that cannot embed, then draw nothing.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ui/fallback`.
+                            internal var fallback: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload?
                             /// Creates a new `uiPayload`.
                             ///
                             /// - Parameters:
                             ///   - useCase: The Encore surface this UI config is for
                             ///   - variantId: Selected variant ID. On a trigger step answer that draws nothing (template null with a step: a hide, or thanks with no thanks look), the look whose behavior decided it, so after_complete_hide can name it.
                             ///   - variantName: Selected variant name
-                            ///   - step: Trigger responses only: set when the look served (or template null) was chosen by a behavior for the request's `state`, or by the look's behavior.ifIgnored for a gifts button's exposure tally (a non-clicker). Values today: afterClaim, afterComplete, ifIgnored; more may be added, and an SDK treats a value it does not know as no step. With template null and an experimentId, it tells a behavior's hide apart from a holdout (an unknown step with template null is reported as reason unknown_step). Stamp it as step on the trigger events.
+                            ///   - step: Trigger responses only: set when the look served (or template null) was chosen by a behavior for the request's `state`, or by the look's behavior.ifIgnored for a gifts button's exposure tally (a non-clicker), or by the server: noCompanion (SDK 2.8.0) with template null when the chosen look (a pin or an arm) is in a mode this mount's presentations does not list and names no servable slot.inlineLayout, so a 2.8.0 SDK draws nothing and sends nothing. Values today: afterClaim, afterComplete, ifIgnored, noCompanion; more may be added, and an SDK treats a value it does not know as no step. With template null and an experimentId, it tells a behavior's hide or a noCompanion answer apart from a holdout (an unknown step with template null is reported as reason unknown_step). Stamp it as step on the trigger events.
                             ///   - stepExperimentId: Trigger responses with a `step` only: the experiment whose look's behavior chose the step (for a reminder in a gifts button spot, the gifts button's), beside experimentId (the drawn look's own; on an afterComplete step, the deciding look's, as a thanks look is in no arm). An opaque id (a UUID today). Stamp it as step_experiment_id on the trigger events.
+                            ///   - dayIndex: GiftsButton responses to a request with a well-formed localDate only (SDK 2.8.0+): the server's gift day count this request served, 1 to 999, whatever the gifts button served (a held-out user and a null template included). Absent when the request had no valid localDate, the count was unavailable, or the answer is the ClaimReminder drawn in the gifts button's spot (a claimOpen step); never 0. Stamp it as day_index on the trigger events for the mount this response drew.
                             ///   - minSdkVersion: Minimum SDK version for this variant
                             ///   - template: SDUI template with placeholders
                             ///   - values: Values to substitute into template
+                            ///   - intendedVariantId: Set when the server did not send a 3D variant because the client's sceneLevel is below it or sceneCaps lacks a capability it requires: the 3D variant's id, the one assigned. variantId is then the default's, sent in its place, or null with template null when the use case has no default to send. Stamp it as intended_variant_id on events beside variant_id.
+                            ///   - fallbackReason: Beside intendedVariantId: why the 3D variant was not sent: `sdk_level` (sceneLevel below it) or `sdk_capability` (a required capability not in sceneCaps); more may be added. Stamp it as scene_fallback_reason with stage `server`.
+                            ///   - fallback: Set beside a 3D variant: the use case's default, to draw without another request when this device cannot draw the 3D variant (low RAM, art failed, Reduce Motion, ...). Also set beside a 2D variant that embedded offer rows cannot draw (it tags no offerBlock, or on web it is a surface web draws by name), with a default they can draw: embedded rows draw the default's offer block in its place, and the sheet still draws the variant. Absent when the use case has no servable default; a device that cannot draw the 3D variant, or embedded rows for a 2D variant that cannot embed, then draw nothing.
                             internal init(
                                 useCase: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.useCasePayload,
                                 variantId: Swift.String? = nil,
                                 variantName: Swift.String? = nil,
                                 step: Swift.String? = nil,
                                 stepExperimentId: Swift.String? = nil,
+                                dayIndex: Swift.Int? = nil,
                                 minSdkVersion: Swift.String? = nil,
                                 template: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.templatePayload? = nil,
-                                values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.valuesPayload
+                                values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.valuesPayload,
+                                intendedVariantId: Swift.String? = nil,
+                                fallbackReason: Swift.String? = nil,
+                                fallback: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload.fallbackPayload? = nil
                             ) {
                                 self.useCase = useCase
                                 self.variantId = variantId
                                 self.variantName = variantName
                                 self.step = step
                                 self.stepExperimentId = stepExperimentId
+                                self.dayIndex = dayIndex
                                 self.minSdkVersion = minSdkVersion
                                 self.template = template
                                 self.values = values
+                                self.intendedVariantId = intendedVariantId
+                                self.fallbackReason = fallbackReason
+                                self.fallback = fallback
                             }
                             internal enum CodingKeys: String, CodingKey {
                                 case useCase
@@ -14496,9 +16112,13 @@ internal enum Operations {
                                 case variantName
                                 case step
                                 case stepExperimentId
+                                case dayIndex
                                 case minSdkVersion
                                 case template
                                 case values
+                                case intendedVariantId
+                                case fallbackReason
+                                case fallback
                             }
                         }
                         /// UI configuration: template + values
@@ -14796,6 +16416,30 @@ internal enum Operations {
                                     ///
                                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/values/media`.
                                     internal var media: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.valuesPayload.mediaPayload
+                                    /// Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/values/skin`.
+                                    internal struct skinPayload: Codable, Hashable, Sendable {
+                                        /// A container of undocumented properties.
+                                        internal var additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer]
+                                        /// Creates a new `skinPayload`.
+                                        ///
+                                        /// - Parameters:
+                                        ///   - additionalProperties: A container of undocumented properties.
+                                        internal init(additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer] = .init()) {
+                                            self.additionalProperties = additionalProperties
+                                        }
+                                        internal init(from decoder: any Decoder) throws {
+                                            additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                        }
+                                        internal func encode(to encoder: any Encoder) throws {
+                                            try encoder.encodeAdditionalProperties(additionalProperties)
+                                        }
+                                    }
+                                    /// Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/values/skin`.
+                                    internal var skin: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.valuesPayload.skinPayload?
                                     /// Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
                                     ///
                                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/values/strings`.
@@ -14899,18 +16543,21 @@ internal enum Operations {
                                     ///   - text: Text values for template substitution
                                     ///   - appearance: Appearance values
                                     ///   - media: Media values (imagery URLs)
+                                    ///   - skin: Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
                                     ///   - strings: Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
                                     ///   - plurals: Count-dependent SDK strings (e.g. 'unit.month'), translated into the response `locale`, by string id. Same id namespace as `strings`; an id appears in only one of the two. Same fallback rules as `strings`.
                                     internal init(
                                         text: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.valuesPayload.textPayload,
                                         appearance: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.valuesPayload.appearancePayload,
                                         media: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.valuesPayload.mediaPayload,
+                                        skin: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.valuesPayload.skinPayload? = nil,
                                         strings: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.valuesPayload.stringsPayload? = nil,
                                         plurals: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.valuesPayload.pluralsPayload? = nil
                                     ) {
                                         self.text = text
                                         self.appearance = appearance
                                         self.media = media
+                                        self.skin = skin
                                         self.strings = strings
                                         self.plurals = plurals
                                     }
@@ -14918,6 +16565,7 @@ internal enum Operations {
                                         case text
                                         case appearance
                                         case media
+                                        case skin
                                         case strings
                                         case plurals
                                     }
@@ -14926,6 +16574,498 @@ internal enum Operations {
                                 ///
                                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/values`.
                                 internal var values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.valuesPayload
+                                /// Set when the server did not send a 3D variant because the client's sceneLevel is below it or sceneCaps lacks a capability it requires: the 3D variant's id, the one assigned. variantId is then the default's, sent in its place, or null with template null when the use case has no default to send. Stamp it as intended_variant_id on events beside variant_id.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/intendedVariantId`.
+                                internal var intendedVariantId: Swift.String?
+                                /// Beside intendedVariantId: why the 3D variant was not sent: `sdk_level` (sceneLevel below it) or `sdk_capability` (a required capability not in sceneCaps); more may be added. Stamp it as scene_fallback_reason with stage `server`.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallbackReason`.
+                                internal var fallbackReason: Swift.String?
+                                /// Set beside a 3D variant: the use case's default, to draw without another request when this device cannot draw the 3D variant (low RAM, art failed, Reduce Motion, ...). Also set beside a 2D variant that embedded offer rows cannot draw (it tags no offerBlock, or on web it is a surface web draws by name), with a default they can draw: embedded rows draw the default's offer block in its place, and the sheet still draws the variant. Absent when the use case has no servable default; a device that cannot draw the 3D variant, or embedded rows for a 2D variant that cannot embed, then draw nothing.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback`.
+                                internal struct fallbackPayload: Codable, Hashable, Sendable {
+                                    /// The default variant's id. Send it as the claim's variantId and as variant_id on events when it is drawn.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/variantId`.
+                                    internal var variantId: Swift.String
+                                    /// The default variant's name.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/variantName`.
+                                    internal var variantName: Swift.String
+                                    /// The default variant's minimum SDK version, as on `ui.minSdkVersion`.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/minSdkVersion`.
+                                    internal var minSdkVersion: Swift.String?
+                                    /// The default variant's template, localized and prepared exactly as `ui.template` would be.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/template`.
+                                    internal struct templatePayload: Codable, Hashable, Sendable {
+                                        /// A container of undocumented properties.
+                                        internal var additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer]
+                                        /// Creates a new `templatePayload`.
+                                        ///
+                                        /// - Parameters:
+                                        ///   - additionalProperties: A container of undocumented properties.
+                                        internal init(additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer] = .init()) {
+                                            self.additionalProperties = additionalProperties
+                                        }
+                                        internal init(from decoder: any Decoder) throws {
+                                            additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                        }
+                                        internal func encode(to encoder: any Encoder) throws {
+                                            try encoder.encodeAdditionalProperties(additionalProperties)
+                                        }
+                                    }
+                                    /// The default variant's template, localized and prepared exactly as `ui.template` would be.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/template`.
+                                    internal var template: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.templatePayload
+                                    /// Values for this template, from its own default copy. Served strings and plurals are only in `ui.values`; inherit them from there.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values`.
+                                    internal struct valuesPayload: Codable, Hashable, Sendable {
+                                        /// Text values for template substitution
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text`.
+                                        internal struct textPayload: Codable, Hashable, Sendable {
+                                            /// App name for ${appName} substitution
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/appName`.
+                                            internal var appName: Swift.String?
+                                            /// Main title text
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/title`.
+                                            internal var title: Swift.String?
+                                            /// Subtitle text
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/subtitle`.
+                                            internal var subtitle: Swift.String?
+                                            /// Offer description text
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/offerDescription`.
+                                            internal var offerDescription: Swift.String?
+                                            /// Instructions title
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/instructionsTitle`.
+                                            internal var instructionsTitle: Swift.String?
+                                            /// Last step header text
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/lastStepHeader`.
+                                            internal var lastStepHeader: Swift.String?
+                                            /// Last step description
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/lastStepDescription`.
+                                            internal var lastStepDescription: Swift.String?
+                                            /// Credit claimed title
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/creditClaimedTitle`.
+                                            internal var creditClaimedTitle: Swift.String?
+                                            /// Credit claimed subtitle
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/creditClaimedSubtitle`.
+                                            internal var creditClaimedSubtitle: Swift.String?
+                                            /// Apply credits button text
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/applyCreditsButton`.
+                                            internal var applyCreditsButton: Swift.String?
+                                            /// Accent title text
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/accentTitle`.
+                                            internal var accentTitle: Swift.String?
+                                            /// Custom headline text for SDUI variant (falls back to title)
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/customHeadline`.
+                                            internal var customHeadline: Swift.String?
+                                            /// Custom subheadline text for SDUI variant (falls back to subtitle)
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/customSubheadline`.
+                                            internal var customSubheadline: Swift.String?
+                                            /// Headline for the reward template. NON-NULL whenever ui.useCase is 'post-action-reward' — the template references ${rewardHeadline} unconditionally and the substitution engine leaves an unresolved token visible on screen. Resolution: app_use_cases.headline, else the shipped default.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/rewardHeadline`.
+                                            internal var rewardHeadline: Swift.String?
+                                            /// Subheadline for the reward template. NON-NULL whenever ui.useCase is 'post-action-reward', for the same reason as rewardHeadline — the template references ${rewardSubheadline} unconditionally. Resolution: app_use_cases.subheadline, else the shipped default.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/rewardSubheadline`.
+                                            internal var rewardSubheadline: Swift.String?
+                                            /// Primary button label for the reward template. Resolution: the variant's own defaultCopy.cta. Null when the variant declares none, in which case its template carries a literal instead. An SDK that predates this field receives the wording inlined in the template, not a token.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/rewardCta`.
+                                            internal var rewardCta: Swift.String?
+                                            /// Decline button label for the reward template. Same resolution and same null meaning as rewardCta.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/rewardDecline`.
+                                            internal var rewardDecline: Swift.String?
+                                            /// Badge on the highlighted offer card, e.g. 'Most claimed'. Same resolution and same null meaning as rewardCta.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/rewardBadge`.
+                                            internal var rewardBadge: Swift.String?
+                                            /// Label on the card that opens the rest of the offer list, e.g. 'Show more gifts'. Same resolution and same null meaning as rewardCta.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/rewardMoreGifts`.
+                                            internal var rewardMoreGifts: Swift.String?
+                                            /// Header above the rest of the offer list, e.g. 'Other gifts'. Same resolution and same null meaning as rewardCta.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text/rewardOtherGifts`.
+                                            internal var rewardOtherGifts: Swift.String?
+                                            /// Creates a new `textPayload`.
+                                            ///
+                                            /// - Parameters:
+                                            ///   - appName: App name for ${appName} substitution
+                                            ///   - title: Main title text
+                                            ///   - subtitle: Subtitle text
+                                            ///   - offerDescription: Offer description text
+                                            ///   - instructionsTitle: Instructions title
+                                            ///   - lastStepHeader: Last step header text
+                                            ///   - lastStepDescription: Last step description
+                                            ///   - creditClaimedTitle: Credit claimed title
+                                            ///   - creditClaimedSubtitle: Credit claimed subtitle
+                                            ///   - applyCreditsButton: Apply credits button text
+                                            ///   - accentTitle: Accent title text
+                                            ///   - customHeadline: Custom headline text for SDUI variant (falls back to title)
+                                            ///   - customSubheadline: Custom subheadline text for SDUI variant (falls back to subtitle)
+                                            ///   - rewardHeadline: Headline for the reward template. NON-NULL whenever ui.useCase is 'post-action-reward' — the template references ${rewardHeadline} unconditionally and the substitution engine leaves an unresolved token visible on screen. Resolution: app_use_cases.headline, else the shipped default.
+                                            ///   - rewardSubheadline: Subheadline for the reward template. NON-NULL whenever ui.useCase is 'post-action-reward', for the same reason as rewardHeadline — the template references ${rewardSubheadline} unconditionally. Resolution: app_use_cases.subheadline, else the shipped default.
+                                            ///   - rewardCta: Primary button label for the reward template. Resolution: the variant's own defaultCopy.cta. Null when the variant declares none, in which case its template carries a literal instead. An SDK that predates this field receives the wording inlined in the template, not a token.
+                                            ///   - rewardDecline: Decline button label for the reward template. Same resolution and same null meaning as rewardCta.
+                                            ///   - rewardBadge: Badge on the highlighted offer card, e.g. 'Most claimed'. Same resolution and same null meaning as rewardCta.
+                                            ///   - rewardMoreGifts: Label on the card that opens the rest of the offer list, e.g. 'Show more gifts'. Same resolution and same null meaning as rewardCta.
+                                            ///   - rewardOtherGifts: Header above the rest of the offer list, e.g. 'Other gifts'. Same resolution and same null meaning as rewardCta.
+                                            internal init(
+                                                appName: Swift.String? = nil,
+                                                title: Swift.String? = nil,
+                                                subtitle: Swift.String? = nil,
+                                                offerDescription: Swift.String? = nil,
+                                                instructionsTitle: Swift.String? = nil,
+                                                lastStepHeader: Swift.String? = nil,
+                                                lastStepDescription: Swift.String? = nil,
+                                                creditClaimedTitle: Swift.String? = nil,
+                                                creditClaimedSubtitle: Swift.String? = nil,
+                                                applyCreditsButton: Swift.String? = nil,
+                                                accentTitle: Swift.String? = nil,
+                                                customHeadline: Swift.String? = nil,
+                                                customSubheadline: Swift.String? = nil,
+                                                rewardHeadline: Swift.String? = nil,
+                                                rewardSubheadline: Swift.String? = nil,
+                                                rewardCta: Swift.String? = nil,
+                                                rewardDecline: Swift.String? = nil,
+                                                rewardBadge: Swift.String? = nil,
+                                                rewardMoreGifts: Swift.String? = nil,
+                                                rewardOtherGifts: Swift.String? = nil
+                                            ) {
+                                                self.appName = appName
+                                                self.title = title
+                                                self.subtitle = subtitle
+                                                self.offerDescription = offerDescription
+                                                self.instructionsTitle = instructionsTitle
+                                                self.lastStepHeader = lastStepHeader
+                                                self.lastStepDescription = lastStepDescription
+                                                self.creditClaimedTitle = creditClaimedTitle
+                                                self.creditClaimedSubtitle = creditClaimedSubtitle
+                                                self.applyCreditsButton = applyCreditsButton
+                                                self.accentTitle = accentTitle
+                                                self.customHeadline = customHeadline
+                                                self.customSubheadline = customSubheadline
+                                                self.rewardHeadline = rewardHeadline
+                                                self.rewardSubheadline = rewardSubheadline
+                                                self.rewardCta = rewardCta
+                                                self.rewardDecline = rewardDecline
+                                                self.rewardBadge = rewardBadge
+                                                self.rewardMoreGifts = rewardMoreGifts
+                                                self.rewardOtherGifts = rewardOtherGifts
+                                            }
+                                            internal enum CodingKeys: String, CodingKey {
+                                                case appName
+                                                case title
+                                                case subtitle
+                                                case offerDescription
+                                                case instructionsTitle
+                                                case lastStepHeader
+                                                case lastStepDescription
+                                                case creditClaimedTitle
+                                                case creditClaimedSubtitle
+                                                case applyCreditsButton
+                                                case accentTitle
+                                                case customHeadline
+                                                case customSubheadline
+                                                case rewardHeadline
+                                                case rewardSubheadline
+                                                case rewardCta
+                                                case rewardDecline
+                                                case rewardBadge
+                                                case rewardMoreGifts
+                                                case rewardOtherGifts
+                                            }
+                                        }
+                                        /// Text values for template substitution
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/text`.
+                                        internal var text: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.textPayload
+                                        /// Appearance values
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/appearance`.
+                                        internal struct appearancePayload: Codable, Hashable, Sendable {
+                                            /// Appearance mode
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/appearance/mode`.
+                                            internal enum modePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                                case light = "light"
+                                                case dark = "dark"
+                                                case auto = "auto"
+                                            }
+                                            /// Appearance mode
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/appearance/mode`.
+                                            internal var mode: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.appearancePayload.modePayload?
+                                            /// Primary accent color (hex)
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/appearance/accentColor`.
+                                            internal var accentColor: Swift.String?
+                                            /// Accent title color (hex)
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/appearance/accentTitleColor`.
+                                            internal var accentTitleColor: Swift.String?
+                                            /// Creates a new `appearancePayload`.
+                                            ///
+                                            /// - Parameters:
+                                            ///   - mode: Appearance mode
+                                            ///   - accentColor: Primary accent color (hex)
+                                            ///   - accentTitleColor: Accent title color (hex)
+                                            internal init(
+                                                mode: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.appearancePayload.modePayload? = nil,
+                                                accentColor: Swift.String? = nil,
+                                                accentTitleColor: Swift.String? = nil
+                                            ) {
+                                                self.mode = mode
+                                                self.accentColor = accentColor
+                                                self.accentTitleColor = accentTitleColor
+                                            }
+                                            internal enum CodingKeys: String, CodingKey {
+                                                case mode
+                                                case accentColor
+                                                case accentTitleColor
+                                            }
+                                        }
+                                        /// Appearance values
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/appearance`.
+                                        internal var appearance: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.appearancePayload
+                                        /// Media values (imagery URLs)
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/media`.
+                                        internal struct mediaPayload: Codable, Hashable, Sendable {
+                                            /// App icon URL (App Store artwork for mobile apps, fetched favicon for web apps). Web SDK uses it as the default host logo when display.logoUrl is not set.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/media/appstoreIcon`.
+                                            internal var appstoreIcon: Swift.String?
+                                            /// Creates a new `mediaPayload`.
+                                            ///
+                                            /// - Parameters:
+                                            ///   - appstoreIcon: App icon URL (App Store artwork for mobile apps, fetched favicon for web apps). Web SDK uses it as the default host logo when display.logoUrl is not set.
+                                            internal init(appstoreIcon: Swift.String? = nil) {
+                                                self.appstoreIcon = appstoreIcon
+                                            }
+                                            internal enum CodingKeys: String, CodingKey {
+                                                case appstoreIcon
+                                            }
+                                        }
+                                        /// Media values (imagery URLs)
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/media`.
+                                        internal var media: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.mediaPayload
+                                        /// Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/skin`.
+                                        internal struct skinPayload: Codable, Hashable, Sendable {
+                                            /// A container of undocumented properties.
+                                            internal var additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer]
+                                            /// Creates a new `skinPayload`.
+                                            ///
+                                            /// - Parameters:
+                                            ///   - additionalProperties: A container of undocumented properties.
+                                            internal init(additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer] = .init()) {
+                                                self.additionalProperties = additionalProperties
+                                            }
+                                            internal init(from decoder: any Decoder) throws {
+                                                additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                            }
+                                            internal func encode(to encoder: any Encoder) throws {
+                                                try encoder.encodeAdditionalProperties(additionalProperties)
+                                            }
+                                        }
+                                        /// Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/skin`.
+                                        internal var skin: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.skinPayload?
+                                        /// Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/strings`.
+                                        internal struct stringsPayload: Codable, Hashable, Sendable {
+                                            /// A container of undocumented properties.
+                                            internal var additionalProperties: [String: Swift.String]
+                                            /// Creates a new `stringsPayload`.
+                                            ///
+                                            /// - Parameters:
+                                            ///   - additionalProperties: A container of undocumented properties.
+                                            internal init(additionalProperties: [String: Swift.String] = .init()) {
+                                                self.additionalProperties = additionalProperties
+                                            }
+                                            internal init(from decoder: any Decoder) throws {
+                                                additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                            }
+                                            internal func encode(to encoder: any Encoder) throws {
+                                                try encoder.encodeAdditionalProperties(additionalProperties)
+                                            }
+                                        }
+                                        /// Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/strings`.
+                                        internal var strings: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.stringsPayload?
+                                        /// Count-dependent SDK strings (e.g. 'unit.month'), translated into the response `locale`, by string id. Same id namespace as `strings`; an id appears in only one of the two. Same fallback rules as `strings`.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/plurals`.
+                                        internal struct pluralsPayload: Codable, Hashable, Sendable {
+                                            /// CLDR plural forms. Pick the form with the locale's plural rules for the count; fall back to `other` when that form is absent. `${count}` is the count placeholder.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/plurals/additionalProperties`.
+                                            internal struct additionalPropertiesPayload: Codable, Hashable, Sendable {
+                                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/plurals/additionalProperties/zero`.
+                                                internal var zero: Swift.String?
+                                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/plurals/additionalProperties/one`.
+                                                internal var one: Swift.String?
+                                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/plurals/additionalProperties/two`.
+                                                internal var two: Swift.String?
+                                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/plurals/additionalProperties/few`.
+                                                internal var few: Swift.String?
+                                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/plurals/additionalProperties/many`.
+                                                internal var many: Swift.String?
+                                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/plurals/additionalProperties/other`.
+                                                internal var other: Swift.String
+                                                /// Creates a new `additionalPropertiesPayload`.
+                                                ///
+                                                /// - Parameters:
+                                                ///   - zero:
+                                                ///   - one:
+                                                ///   - two:
+                                                ///   - few:
+                                                ///   - many:
+                                                ///   - other:
+                                                internal init(
+                                                    zero: Swift.String? = nil,
+                                                    one: Swift.String? = nil,
+                                                    two: Swift.String? = nil,
+                                                    few: Swift.String? = nil,
+                                                    many: Swift.String? = nil,
+                                                    other: Swift.String
+                                                ) {
+                                                    self.zero = zero
+                                                    self.one = one
+                                                    self.two = two
+                                                    self.few = few
+                                                    self.many = many
+                                                    self.other = other
+                                                }
+                                                internal enum CodingKeys: String, CodingKey {
+                                                    case zero
+                                                    case one
+                                                    case two
+                                                    case few
+                                                    case many
+                                                    case other
+                                                }
+                                            }
+                                            /// A container of undocumented properties.
+                                            internal var additionalProperties: [String: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.pluralsPayload.additionalPropertiesPayload]
+                                            /// Creates a new `pluralsPayload`.
+                                            ///
+                                            /// - Parameters:
+                                            ///   - additionalProperties: A container of undocumented properties.
+                                            internal init(additionalProperties: [String: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.pluralsPayload.additionalPropertiesPayload] = .init()) {
+                                                self.additionalProperties = additionalProperties
+                                            }
+                                            internal init(from decoder: any Decoder) throws {
+                                                additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                            }
+                                            internal func encode(to encoder: any Encoder) throws {
+                                                try encoder.encodeAdditionalProperties(additionalProperties)
+                                            }
+                                        }
+                                        /// Count-dependent SDK strings (e.g. 'unit.month'), translated into the response `locale`, by string id. Same id namespace as `strings`; an id appears in only one of the two. Same fallback rules as `strings`.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values/plurals`.
+                                        internal var plurals: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.pluralsPayload?
+                                        /// Creates a new `valuesPayload`.
+                                        ///
+                                        /// - Parameters:
+                                        ///   - text: Text values for template substitution
+                                        ///   - appearance: Appearance values
+                                        ///   - media: Media values (imagery URLs)
+                                        ///   - skin: Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                        ///   - strings: Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
+                                        ///   - plurals: Count-dependent SDK strings (e.g. 'unit.month'), translated into the response `locale`, by string id. Same id namespace as `strings`; an id appears in only one of the two. Same fallback rules as `strings`.
+                                        internal init(
+                                            text: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.textPayload,
+                                            appearance: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.appearancePayload,
+                                            media: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.mediaPayload,
+                                            skin: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.skinPayload? = nil,
+                                            strings: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.stringsPayload? = nil,
+                                            plurals: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload.pluralsPayload? = nil
+                                        ) {
+                                            self.text = text
+                                            self.appearance = appearance
+                                            self.media = media
+                                            self.skin = skin
+                                            self.strings = strings
+                                            self.plurals = plurals
+                                        }
+                                        internal enum CodingKeys: String, CodingKey {
+                                            case text
+                                            case appearance
+                                            case media
+                                            case skin
+                                            case strings
+                                            case plurals
+                                        }
+                                    }
+                                    /// Values for this template, from its own default copy. Served strings and plurals are only in `ui.values`; inherit them from there.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback/values`.
+                                    internal var values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload
+                                    /// Creates a new `fallbackPayload`.
+                                    ///
+                                    /// - Parameters:
+                                    ///   - variantId: The default variant's id. Send it as the claim's variantId and as variant_id on events when it is drawn.
+                                    ///   - variantName: The default variant's name.
+                                    ///   - minSdkVersion: The default variant's minimum SDK version, as on `ui.minSdkVersion`.
+                                    ///   - template: The default variant's template, localized and prepared exactly as `ui.template` would be.
+                                    ///   - values: Values for this template, from its own default copy. Served strings and plurals are only in `ui.values`; inherit them from there.
+                                    internal init(
+                                        variantId: Swift.String,
+                                        variantName: Swift.String,
+                                        minSdkVersion: Swift.String? = nil,
+                                        template: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.templatePayload,
+                                        values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload.valuesPayload
+                                    ) {
+                                        self.variantId = variantId
+                                        self.variantName = variantName
+                                        self.minSdkVersion = minSdkVersion
+                                        self.template = template
+                                        self.values = values
+                                    }
+                                    internal enum CodingKeys: String, CodingKey {
+                                        case variantId
+                                        case variantName
+                                        case minSdkVersion
+                                        case template
+                                        case values
+                                    }
+                                }
+                                /// Set beside a 3D variant: the use case's default, to draw without another request when this device cannot draw the 3D variant (low RAM, art failed, Reduce Motion, ...). Also set beside a 2D variant that embedded offer rows cannot draw (it tags no offerBlock, or on web it is a surface web draws by name), with a default they can draw: embedded rows draw the default's offer block in its place, and the sheet still draws the variant. Absent when the use case has no servable default; a device that cannot draw the 3D variant, or embedded rows for a 2D variant that cannot embed, then draw nothing.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention/fallback`.
+                                internal var fallback: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload?
                                 /// Creates a new `churn_hyphen_interventionPayload`.
                                 ///
                                 /// - Parameters:
@@ -14933,22 +17073,34 @@ internal enum Operations {
                                 ///   - variantName: Default variant name; null alongside a null variantId.
                                 ///   - template: The default variant's SDUI template. NULL means 'enabled, but nothing to render' — the SDK must no-op on this surface. It must NEVER substitute another use case's template.
                                 ///   - values: Values to substitute into this use case's template. Always present, even when template is null — the copy is resolved from app_use_cases regardless.
+                                ///   - intendedVariantId: Set when the server did not send a 3D variant because the client's sceneLevel is below it or sceneCaps lacks a capability it requires: the 3D variant's id, the one assigned. variantId is then the default's, sent in its place, or null with template null when the use case has no default to send. Stamp it as intended_variant_id on events beside variant_id.
+                                ///   - fallbackReason: Beside intendedVariantId: why the 3D variant was not sent: `sdk_level` (sceneLevel below it) or `sdk_capability` (a required capability not in sceneCaps); more may be added. Stamp it as scene_fallback_reason with stage `server`.
+                                ///   - fallback: Set beside a 3D variant: the use case's default, to draw without another request when this device cannot draw the 3D variant (low RAM, art failed, Reduce Motion, ...). Also set beside a 2D variant that embedded offer rows cannot draw (it tags no offerBlock, or on web it is a surface web draws by name), with a default they can draw: embedded rows draw the default's offer block in its place, and the sheet still draws the variant. Absent when the use case has no servable default; a device that cannot draw the 3D variant, or embedded rows for a 2D variant that cannot embed, then draw nothing.
                                 internal init(
                                     variantId: Swift.String? = nil,
                                     variantName: Swift.String? = nil,
                                     template: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.templatePayload? = nil,
-                                    values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.valuesPayload
+                                    values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.valuesPayload,
+                                    intendedVariantId: Swift.String? = nil,
+                                    fallbackReason: Swift.String? = nil,
+                                    fallback: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.churn_hyphen_interventionPayload.fallbackPayload? = nil
                                 ) {
                                     self.variantId = variantId
                                     self.variantName = variantName
                                     self.template = template
                                     self.values = values
+                                    self.intendedVariantId = intendedVariantId
+                                    self.fallbackReason = fallbackReason
+                                    self.fallback = fallback
                                 }
                                 internal enum CodingKeys: String, CodingKey {
                                     case variantId
                                     case variantName
                                     case template
                                     case values
+                                    case intendedVariantId
+                                    case fallbackReason
+                                    case fallback
                                 }
                             }
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/churn-intervention`.
@@ -15240,6 +17392,30 @@ internal enum Operations {
                                     ///
                                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/values/media`.
                                     internal var media: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.valuesPayload.mediaPayload
+                                    /// Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/values/skin`.
+                                    internal struct skinPayload: Codable, Hashable, Sendable {
+                                        /// A container of undocumented properties.
+                                        internal var additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer]
+                                        /// Creates a new `skinPayload`.
+                                        ///
+                                        /// - Parameters:
+                                        ///   - additionalProperties: A container of undocumented properties.
+                                        internal init(additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer] = .init()) {
+                                            self.additionalProperties = additionalProperties
+                                        }
+                                        internal init(from decoder: any Decoder) throws {
+                                            additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                        }
+                                        internal func encode(to encoder: any Encoder) throws {
+                                            try encoder.encodeAdditionalProperties(additionalProperties)
+                                        }
+                                    }
+                                    /// Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/values/skin`.
+                                    internal var skin: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.valuesPayload.skinPayload?
                                     /// Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
                                     ///
                                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/values/strings`.
@@ -15343,18 +17519,21 @@ internal enum Operations {
                                     ///   - text: Text values for template substitution
                                     ///   - appearance: Appearance values
                                     ///   - media: Media values (imagery URLs)
+                                    ///   - skin: Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
                                     ///   - strings: Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
                                     ///   - plurals: Count-dependent SDK strings (e.g. 'unit.month'), translated into the response `locale`, by string id. Same id namespace as `strings`; an id appears in only one of the two. Same fallback rules as `strings`.
                                     internal init(
                                         text: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.valuesPayload.textPayload,
                                         appearance: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.valuesPayload.appearancePayload,
                                         media: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.valuesPayload.mediaPayload,
+                                        skin: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.valuesPayload.skinPayload? = nil,
                                         strings: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.valuesPayload.stringsPayload? = nil,
                                         plurals: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.valuesPayload.pluralsPayload? = nil
                                     ) {
                                         self.text = text
                                         self.appearance = appearance
                                         self.media = media
+                                        self.skin = skin
                                         self.strings = strings
                                         self.plurals = plurals
                                     }
@@ -15362,6 +17541,7 @@ internal enum Operations {
                                         case text
                                         case appearance
                                         case media
+                                        case skin
                                         case strings
                                         case plurals
                                     }
@@ -15370,6 +17550,498 @@ internal enum Operations {
                                 ///
                                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/values`.
                                 internal var values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.valuesPayload
+                                /// Set when the server did not send a 3D variant because the client's sceneLevel is below it or sceneCaps lacks a capability it requires: the 3D variant's id, the one assigned. variantId is then the default's, sent in its place, or null with template null when the use case has no default to send. Stamp it as intended_variant_id on events beside variant_id.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/intendedVariantId`.
+                                internal var intendedVariantId: Swift.String?
+                                /// Beside intendedVariantId: why the 3D variant was not sent: `sdk_level` (sceneLevel below it) or `sdk_capability` (a required capability not in sceneCaps); more may be added. Stamp it as scene_fallback_reason with stage `server`.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallbackReason`.
+                                internal var fallbackReason: Swift.String?
+                                /// Set beside a 3D variant: the use case's default, to draw without another request when this device cannot draw the 3D variant (low RAM, art failed, Reduce Motion, ...). Also set beside a 2D variant that embedded offer rows cannot draw (it tags no offerBlock, or on web it is a surface web draws by name), with a default they can draw: embedded rows draw the default's offer block in its place, and the sheet still draws the variant. Absent when the use case has no servable default; a device that cannot draw the 3D variant, or embedded rows for a 2D variant that cannot embed, then draw nothing.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback`.
+                                internal struct fallbackPayload: Codable, Hashable, Sendable {
+                                    /// The default variant's id. Send it as the claim's variantId and as variant_id on events when it is drawn.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/variantId`.
+                                    internal var variantId: Swift.String
+                                    /// The default variant's name.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/variantName`.
+                                    internal var variantName: Swift.String
+                                    /// The default variant's minimum SDK version, as on `ui.minSdkVersion`.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/minSdkVersion`.
+                                    internal var minSdkVersion: Swift.String?
+                                    /// The default variant's template, localized and prepared exactly as `ui.template` would be.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/template`.
+                                    internal struct templatePayload: Codable, Hashable, Sendable {
+                                        /// A container of undocumented properties.
+                                        internal var additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer]
+                                        /// Creates a new `templatePayload`.
+                                        ///
+                                        /// - Parameters:
+                                        ///   - additionalProperties: A container of undocumented properties.
+                                        internal init(additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer] = .init()) {
+                                            self.additionalProperties = additionalProperties
+                                        }
+                                        internal init(from decoder: any Decoder) throws {
+                                            additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                        }
+                                        internal func encode(to encoder: any Encoder) throws {
+                                            try encoder.encodeAdditionalProperties(additionalProperties)
+                                        }
+                                    }
+                                    /// The default variant's template, localized and prepared exactly as `ui.template` would be.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/template`.
+                                    internal var template: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.templatePayload
+                                    /// Values for this template, from its own default copy. Served strings and plurals are only in `ui.values`; inherit them from there.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values`.
+                                    internal struct valuesPayload: Codable, Hashable, Sendable {
+                                        /// Text values for template substitution
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text`.
+                                        internal struct textPayload: Codable, Hashable, Sendable {
+                                            /// App name for ${appName} substitution
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/appName`.
+                                            internal var appName: Swift.String?
+                                            /// Main title text
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/title`.
+                                            internal var title: Swift.String?
+                                            /// Subtitle text
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/subtitle`.
+                                            internal var subtitle: Swift.String?
+                                            /// Offer description text
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/offerDescription`.
+                                            internal var offerDescription: Swift.String?
+                                            /// Instructions title
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/instructionsTitle`.
+                                            internal var instructionsTitle: Swift.String?
+                                            /// Last step header text
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/lastStepHeader`.
+                                            internal var lastStepHeader: Swift.String?
+                                            /// Last step description
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/lastStepDescription`.
+                                            internal var lastStepDescription: Swift.String?
+                                            /// Credit claimed title
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/creditClaimedTitle`.
+                                            internal var creditClaimedTitle: Swift.String?
+                                            /// Credit claimed subtitle
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/creditClaimedSubtitle`.
+                                            internal var creditClaimedSubtitle: Swift.String?
+                                            /// Apply credits button text
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/applyCreditsButton`.
+                                            internal var applyCreditsButton: Swift.String?
+                                            /// Accent title text
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/accentTitle`.
+                                            internal var accentTitle: Swift.String?
+                                            /// Custom headline text for SDUI variant (falls back to title)
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/customHeadline`.
+                                            internal var customHeadline: Swift.String?
+                                            /// Custom subheadline text for SDUI variant (falls back to subtitle)
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/customSubheadline`.
+                                            internal var customSubheadline: Swift.String?
+                                            /// Headline for the reward template. NON-NULL whenever ui.useCase is 'post-action-reward' — the template references ${rewardHeadline} unconditionally and the substitution engine leaves an unresolved token visible on screen. Resolution: app_use_cases.headline, else the shipped default.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/rewardHeadline`.
+                                            internal var rewardHeadline: Swift.String?
+                                            /// Subheadline for the reward template. NON-NULL whenever ui.useCase is 'post-action-reward', for the same reason as rewardHeadline — the template references ${rewardSubheadline} unconditionally. Resolution: app_use_cases.subheadline, else the shipped default.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/rewardSubheadline`.
+                                            internal var rewardSubheadline: Swift.String?
+                                            /// Primary button label for the reward template. Resolution: the variant's own defaultCopy.cta. Null when the variant declares none, in which case its template carries a literal instead. An SDK that predates this field receives the wording inlined in the template, not a token.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/rewardCta`.
+                                            internal var rewardCta: Swift.String?
+                                            /// Decline button label for the reward template. Same resolution and same null meaning as rewardCta.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/rewardDecline`.
+                                            internal var rewardDecline: Swift.String?
+                                            /// Badge on the highlighted offer card, e.g. 'Most claimed'. Same resolution and same null meaning as rewardCta.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/rewardBadge`.
+                                            internal var rewardBadge: Swift.String?
+                                            /// Label on the card that opens the rest of the offer list, e.g. 'Show more gifts'. Same resolution and same null meaning as rewardCta.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/rewardMoreGifts`.
+                                            internal var rewardMoreGifts: Swift.String?
+                                            /// Header above the rest of the offer list, e.g. 'Other gifts'. Same resolution and same null meaning as rewardCta.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text/rewardOtherGifts`.
+                                            internal var rewardOtherGifts: Swift.String?
+                                            /// Creates a new `textPayload`.
+                                            ///
+                                            /// - Parameters:
+                                            ///   - appName: App name for ${appName} substitution
+                                            ///   - title: Main title text
+                                            ///   - subtitle: Subtitle text
+                                            ///   - offerDescription: Offer description text
+                                            ///   - instructionsTitle: Instructions title
+                                            ///   - lastStepHeader: Last step header text
+                                            ///   - lastStepDescription: Last step description
+                                            ///   - creditClaimedTitle: Credit claimed title
+                                            ///   - creditClaimedSubtitle: Credit claimed subtitle
+                                            ///   - applyCreditsButton: Apply credits button text
+                                            ///   - accentTitle: Accent title text
+                                            ///   - customHeadline: Custom headline text for SDUI variant (falls back to title)
+                                            ///   - customSubheadline: Custom subheadline text for SDUI variant (falls back to subtitle)
+                                            ///   - rewardHeadline: Headline for the reward template. NON-NULL whenever ui.useCase is 'post-action-reward' — the template references ${rewardHeadline} unconditionally and the substitution engine leaves an unresolved token visible on screen. Resolution: app_use_cases.headline, else the shipped default.
+                                            ///   - rewardSubheadline: Subheadline for the reward template. NON-NULL whenever ui.useCase is 'post-action-reward', for the same reason as rewardHeadline — the template references ${rewardSubheadline} unconditionally. Resolution: app_use_cases.subheadline, else the shipped default.
+                                            ///   - rewardCta: Primary button label for the reward template. Resolution: the variant's own defaultCopy.cta. Null when the variant declares none, in which case its template carries a literal instead. An SDK that predates this field receives the wording inlined in the template, not a token.
+                                            ///   - rewardDecline: Decline button label for the reward template. Same resolution and same null meaning as rewardCta.
+                                            ///   - rewardBadge: Badge on the highlighted offer card, e.g. 'Most claimed'. Same resolution and same null meaning as rewardCta.
+                                            ///   - rewardMoreGifts: Label on the card that opens the rest of the offer list, e.g. 'Show more gifts'. Same resolution and same null meaning as rewardCta.
+                                            ///   - rewardOtherGifts: Header above the rest of the offer list, e.g. 'Other gifts'. Same resolution and same null meaning as rewardCta.
+                                            internal init(
+                                                appName: Swift.String? = nil,
+                                                title: Swift.String? = nil,
+                                                subtitle: Swift.String? = nil,
+                                                offerDescription: Swift.String? = nil,
+                                                instructionsTitle: Swift.String? = nil,
+                                                lastStepHeader: Swift.String? = nil,
+                                                lastStepDescription: Swift.String? = nil,
+                                                creditClaimedTitle: Swift.String? = nil,
+                                                creditClaimedSubtitle: Swift.String? = nil,
+                                                applyCreditsButton: Swift.String? = nil,
+                                                accentTitle: Swift.String? = nil,
+                                                customHeadline: Swift.String? = nil,
+                                                customSubheadline: Swift.String? = nil,
+                                                rewardHeadline: Swift.String? = nil,
+                                                rewardSubheadline: Swift.String? = nil,
+                                                rewardCta: Swift.String? = nil,
+                                                rewardDecline: Swift.String? = nil,
+                                                rewardBadge: Swift.String? = nil,
+                                                rewardMoreGifts: Swift.String? = nil,
+                                                rewardOtherGifts: Swift.String? = nil
+                                            ) {
+                                                self.appName = appName
+                                                self.title = title
+                                                self.subtitle = subtitle
+                                                self.offerDescription = offerDescription
+                                                self.instructionsTitle = instructionsTitle
+                                                self.lastStepHeader = lastStepHeader
+                                                self.lastStepDescription = lastStepDescription
+                                                self.creditClaimedTitle = creditClaimedTitle
+                                                self.creditClaimedSubtitle = creditClaimedSubtitle
+                                                self.applyCreditsButton = applyCreditsButton
+                                                self.accentTitle = accentTitle
+                                                self.customHeadline = customHeadline
+                                                self.customSubheadline = customSubheadline
+                                                self.rewardHeadline = rewardHeadline
+                                                self.rewardSubheadline = rewardSubheadline
+                                                self.rewardCta = rewardCta
+                                                self.rewardDecline = rewardDecline
+                                                self.rewardBadge = rewardBadge
+                                                self.rewardMoreGifts = rewardMoreGifts
+                                                self.rewardOtherGifts = rewardOtherGifts
+                                            }
+                                            internal enum CodingKeys: String, CodingKey {
+                                                case appName
+                                                case title
+                                                case subtitle
+                                                case offerDescription
+                                                case instructionsTitle
+                                                case lastStepHeader
+                                                case lastStepDescription
+                                                case creditClaimedTitle
+                                                case creditClaimedSubtitle
+                                                case applyCreditsButton
+                                                case accentTitle
+                                                case customHeadline
+                                                case customSubheadline
+                                                case rewardHeadline
+                                                case rewardSubheadline
+                                                case rewardCta
+                                                case rewardDecline
+                                                case rewardBadge
+                                                case rewardMoreGifts
+                                                case rewardOtherGifts
+                                            }
+                                        }
+                                        /// Text values for template substitution
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/text`.
+                                        internal var text: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.textPayload
+                                        /// Appearance values
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/appearance`.
+                                        internal struct appearancePayload: Codable, Hashable, Sendable {
+                                            /// Appearance mode
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/appearance/mode`.
+                                            internal enum modePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                                case light = "light"
+                                                case dark = "dark"
+                                                case auto = "auto"
+                                            }
+                                            /// Appearance mode
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/appearance/mode`.
+                                            internal var mode: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.appearancePayload.modePayload?
+                                            /// Primary accent color (hex)
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/appearance/accentColor`.
+                                            internal var accentColor: Swift.String?
+                                            /// Accent title color (hex)
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/appearance/accentTitleColor`.
+                                            internal var accentTitleColor: Swift.String?
+                                            /// Creates a new `appearancePayload`.
+                                            ///
+                                            /// - Parameters:
+                                            ///   - mode: Appearance mode
+                                            ///   - accentColor: Primary accent color (hex)
+                                            ///   - accentTitleColor: Accent title color (hex)
+                                            internal init(
+                                                mode: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.appearancePayload.modePayload? = nil,
+                                                accentColor: Swift.String? = nil,
+                                                accentTitleColor: Swift.String? = nil
+                                            ) {
+                                                self.mode = mode
+                                                self.accentColor = accentColor
+                                                self.accentTitleColor = accentTitleColor
+                                            }
+                                            internal enum CodingKeys: String, CodingKey {
+                                                case mode
+                                                case accentColor
+                                                case accentTitleColor
+                                            }
+                                        }
+                                        /// Appearance values
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/appearance`.
+                                        internal var appearance: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.appearancePayload
+                                        /// Media values (imagery URLs)
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/media`.
+                                        internal struct mediaPayload: Codable, Hashable, Sendable {
+                                            /// App icon URL (App Store artwork for mobile apps, fetched favicon for web apps). Web SDK uses it as the default host logo when display.logoUrl is not set.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/media/appstoreIcon`.
+                                            internal var appstoreIcon: Swift.String?
+                                            /// Creates a new `mediaPayload`.
+                                            ///
+                                            /// - Parameters:
+                                            ///   - appstoreIcon: App icon URL (App Store artwork for mobile apps, fetched favicon for web apps). Web SDK uses it as the default host logo when display.logoUrl is not set.
+                                            internal init(appstoreIcon: Swift.String? = nil) {
+                                                self.appstoreIcon = appstoreIcon
+                                            }
+                                            internal enum CodingKeys: String, CodingKey {
+                                                case appstoreIcon
+                                            }
+                                        }
+                                        /// Media values (imagery URLs)
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/media`.
+                                        internal var media: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.mediaPayload
+                                        /// Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/skin`.
+                                        internal struct skinPayload: Codable, Hashable, Sendable {
+                                            /// A container of undocumented properties.
+                                            internal var additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer]
+                                            /// Creates a new `skinPayload`.
+                                            ///
+                                            /// - Parameters:
+                                            ///   - additionalProperties: A container of undocumented properties.
+                                            internal init(additionalProperties: [String: OpenAPIRuntime.OpenAPIValueContainer] = .init()) {
+                                                self.additionalProperties = additionalProperties
+                                            }
+                                            internal init(from decoder: any Decoder) throws {
+                                                additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                            }
+                                            internal func encode(to encoder: any Encoder) throws {
+                                                try encoder.encodeAdditionalProperties(additionalProperties)
+                                            }
+                                        }
+                                        /// Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/skin`.
+                                        internal var skin: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.skinPayload?
+                                        /// Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/strings`.
+                                        internal struct stringsPayload: Codable, Hashable, Sendable {
+                                            /// A container of undocumented properties.
+                                            internal var additionalProperties: [String: Swift.String]
+                                            /// Creates a new `stringsPayload`.
+                                            ///
+                                            /// - Parameters:
+                                            ///   - additionalProperties: A container of undocumented properties.
+                                            internal init(additionalProperties: [String: Swift.String] = .init()) {
+                                                self.additionalProperties = additionalProperties
+                                            }
+                                            internal init(from decoder: any Decoder) throws {
+                                                additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                            }
+                                            internal func encode(to encoder: any Encoder) throws {
+                                                try encoder.encodeAdditionalProperties(additionalProperties)
+                                            }
+                                        }
+                                        /// Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/strings`.
+                                        internal var strings: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.stringsPayload?
+                                        /// Count-dependent SDK strings (e.g. 'unit.month'), translated into the response `locale`, by string id. Same id namespace as `strings`; an id appears in only one of the two. Same fallback rules as `strings`.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/plurals`.
+                                        internal struct pluralsPayload: Codable, Hashable, Sendable {
+                                            /// CLDR plural forms. Pick the form with the locale's plural rules for the count; fall back to `other` when that form is absent. `${count}` is the count placeholder.
+                                            ///
+                                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/plurals/additionalProperties`.
+                                            internal struct additionalPropertiesPayload: Codable, Hashable, Sendable {
+                                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/plurals/additionalProperties/zero`.
+                                                internal var zero: Swift.String?
+                                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/plurals/additionalProperties/one`.
+                                                internal var one: Swift.String?
+                                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/plurals/additionalProperties/two`.
+                                                internal var two: Swift.String?
+                                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/plurals/additionalProperties/few`.
+                                                internal var few: Swift.String?
+                                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/plurals/additionalProperties/many`.
+                                                internal var many: Swift.String?
+                                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/plurals/additionalProperties/other`.
+                                                internal var other: Swift.String
+                                                /// Creates a new `additionalPropertiesPayload`.
+                                                ///
+                                                /// - Parameters:
+                                                ///   - zero:
+                                                ///   - one:
+                                                ///   - two:
+                                                ///   - few:
+                                                ///   - many:
+                                                ///   - other:
+                                                internal init(
+                                                    zero: Swift.String? = nil,
+                                                    one: Swift.String? = nil,
+                                                    two: Swift.String? = nil,
+                                                    few: Swift.String? = nil,
+                                                    many: Swift.String? = nil,
+                                                    other: Swift.String
+                                                ) {
+                                                    self.zero = zero
+                                                    self.one = one
+                                                    self.two = two
+                                                    self.few = few
+                                                    self.many = many
+                                                    self.other = other
+                                                }
+                                                internal enum CodingKeys: String, CodingKey {
+                                                    case zero
+                                                    case one
+                                                    case two
+                                                    case few
+                                                    case many
+                                                    case other
+                                                }
+                                            }
+                                            /// A container of undocumented properties.
+                                            internal var additionalProperties: [String: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.pluralsPayload.additionalPropertiesPayload]
+                                            /// Creates a new `pluralsPayload`.
+                                            ///
+                                            /// - Parameters:
+                                            ///   - additionalProperties: A container of undocumented properties.
+                                            internal init(additionalProperties: [String: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.pluralsPayload.additionalPropertiesPayload] = .init()) {
+                                                self.additionalProperties = additionalProperties
+                                            }
+                                            internal init(from decoder: any Decoder) throws {
+                                                additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                                            }
+                                            internal func encode(to encoder: any Encoder) throws {
+                                                try encoder.encodeAdditionalProperties(additionalProperties)
+                                            }
+                                        }
+                                        /// Count-dependent SDK strings (e.g. 'unit.month'), translated into the response `locale`, by string id. Same id namespace as `strings`; an id appears in only one of the two. Same fallback rules as `strings`.
+                                        ///
+                                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values/plurals`.
+                                        internal var plurals: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.pluralsPayload?
+                                        /// Creates a new `valuesPayload`.
+                                        ///
+                                        /// - Parameters:
+                                        ///   - text: Text values for template substitution
+                                        ///   - appearance: Appearance values
+                                        ///   - media: Media values (imagery URLs)
+                                        ///   - skin: Publisher skin: the app's published skin, served only while the app's skin flag is on. Absent when the flag is off or nothing is published. A part the catalog no longer takes is left out. On the sheet (components) it wins over app code (AppearanceConfig.sheet) per property, app code fills what it leaves unset, and both win over the variant's own value. On a trigger (triggerComponents, iOS, Android and web 2.9.0) the app's trigger look fields win over it, and from 2.10.0 so do the app's colours by group (background, accent): an app colour in a group keeps every fill and border the look draws in that group as served, and a text or icon follows the nearest fill it sits on.
+                                        ///   - strings: Words the SDK says itself, translated into the response `locale`, by string id (e.g. 'card.claim'). Only ids that locale has; for any other id, and whenever the key is absent, use the SDK's own English. Never served for 'en'. Placeholders use ${name}. Populated in `ui.values` only, not in `useCases`.
+                                        ///   - plurals: Count-dependent SDK strings (e.g. 'unit.month'), translated into the response `locale`, by string id. Same id namespace as `strings`; an id appears in only one of the two. Same fallback rules as `strings`.
+                                        internal init(
+                                            text: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.textPayload,
+                                            appearance: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.appearancePayload,
+                                            media: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.mediaPayload,
+                                            skin: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.skinPayload? = nil,
+                                            strings: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.stringsPayload? = nil,
+                                            plurals: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload.pluralsPayload? = nil
+                                        ) {
+                                            self.text = text
+                                            self.appearance = appearance
+                                            self.media = media
+                                            self.skin = skin
+                                            self.strings = strings
+                                            self.plurals = plurals
+                                        }
+                                        internal enum CodingKeys: String, CodingKey {
+                                            case text
+                                            case appearance
+                                            case media
+                                            case skin
+                                            case strings
+                                            case plurals
+                                        }
+                                    }
+                                    /// Values for this template, from its own default copy. Served strings and plurals are only in `ui.values`; inherit them from there.
+                                    ///
+                                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback/values`.
+                                    internal var values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload
+                                    /// Creates a new `fallbackPayload`.
+                                    ///
+                                    /// - Parameters:
+                                    ///   - variantId: The default variant's id. Send it as the claim's variantId and as variant_id on events when it is drawn.
+                                    ///   - variantName: The default variant's name.
+                                    ///   - minSdkVersion: The default variant's minimum SDK version, as on `ui.minSdkVersion`.
+                                    ///   - template: The default variant's template, localized and prepared exactly as `ui.template` would be.
+                                    ///   - values: Values for this template, from its own default copy. Served strings and plurals are only in `ui.values`; inherit them from there.
+                                    internal init(
+                                        variantId: Swift.String,
+                                        variantName: Swift.String,
+                                        minSdkVersion: Swift.String? = nil,
+                                        template: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.templatePayload,
+                                        values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload.valuesPayload
+                                    ) {
+                                        self.variantId = variantId
+                                        self.variantName = variantName
+                                        self.minSdkVersion = minSdkVersion
+                                        self.template = template
+                                        self.values = values
+                                    }
+                                    internal enum CodingKeys: String, CodingKey {
+                                        case variantId
+                                        case variantName
+                                        case minSdkVersion
+                                        case template
+                                        case values
+                                    }
+                                }
+                                /// Set beside a 3D variant: the use case's default, to draw without another request when this device cannot draw the 3D variant (low RAM, art failed, Reduce Motion, ...). Also set beside a 2D variant that embedded offer rows cannot draw (it tags no offerBlock, or on web it is a surface web draws by name), with a default they can draw: embedded rows draw the default's offer block in its place, and the sheet still draws the variant. Absent when the use case has no servable default; a device that cannot draw the 3D variant, or embedded rows for a 2D variant that cannot embed, then draw nothing.
+                                ///
+                                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward/fallback`.
+                                internal var fallback: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload?
                                 /// Creates a new `post_hyphen_action_hyphen_rewardPayload`.
                                 ///
                                 /// - Parameters:
@@ -15377,22 +18049,34 @@ internal enum Operations {
                                 ///   - variantName: Default variant name; null alongside a null variantId.
                                 ///   - template: The default variant's SDUI template. NULL means 'enabled, but nothing to render' — the SDK must no-op on this surface. It must NEVER substitute another use case's template.
                                 ///   - values: Values to substitute into this use case's template. Always present, even when template is null — the copy is resolved from app_use_cases regardless.
+                                ///   - intendedVariantId: Set when the server did not send a 3D variant because the client's sceneLevel is below it or sceneCaps lacks a capability it requires: the 3D variant's id, the one assigned. variantId is then the default's, sent in its place, or null with template null when the use case has no default to send. Stamp it as intended_variant_id on events beside variant_id.
+                                ///   - fallbackReason: Beside intendedVariantId: why the 3D variant was not sent: `sdk_level` (sceneLevel below it) or `sdk_capability` (a required capability not in sceneCaps); more may be added. Stamp it as scene_fallback_reason with stage `server`.
+                                ///   - fallback: Set beside a 3D variant: the use case's default, to draw without another request when this device cannot draw the 3D variant (low RAM, art failed, Reduce Motion, ...). Also set beside a 2D variant that embedded offer rows cannot draw (it tags no offerBlock, or on web it is a surface web draws by name), with a default they can draw: embedded rows draw the default's offer block in its place, and the sheet still draws the variant. Absent when the use case has no servable default; a device that cannot draw the 3D variant, or embedded rows for a 2D variant that cannot embed, then draw nothing.
                                 internal init(
                                     variantId: Swift.String? = nil,
                                     variantName: Swift.String? = nil,
                                     template: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.templatePayload? = nil,
-                                    values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.valuesPayload
+                                    values: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.valuesPayload,
+                                    intendedVariantId: Swift.String? = nil,
+                                    fallbackReason: Swift.String? = nil,
+                                    fallback: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.useCasesPayload.post_hyphen_action_hyphen_rewardPayload.fallbackPayload? = nil
                                 ) {
                                     self.variantId = variantId
                                     self.variantName = variantName
                                     self.template = template
                                     self.values = values
+                                    self.intendedVariantId = intendedVariantId
+                                    self.fallbackReason = fallbackReason
+                                    self.fallback = fallback
                                 }
                                 internal enum CodingKeys: String, CodingKey {
                                     case variantId
                                     case variantName
                                     case template
                                     case values
+                                    case intendedVariantId
+                                    case fallbackReason
+                                    case fallback
                                 }
                             }
                             /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/useCases/post-action-reward`.
@@ -15605,7 +18289,100 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/locale`.
                         internal var locale: Swift.String?
-                        /// Placement labels for this app that carry a placement rule or pinned variant. Present whenever the app's placement rules can be read; empty when none. Clients scope their offers cache by placement only for labels in this list; when the field is absent (older server) clients keep their pre-2.4 behaviour.
+                        /// The app's audience, read before any device-signal read (stage 5). Always sent by this server; absent from older servers, which an SDK reads as child-directed.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/audience`.
+                        internal struct audiencePayload: Codable, Hashable, Sendable {
+                            /// True when the app is declared for children or likely used by them. While true, or before /config has loaded, the SDK reads no advertising id.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/audience/childDirected`.
+                            internal var childDirected: Swift.Bool
+                            /// True when the server keeps device identifiers for this app (device identifiers enabled and not a children's audience). While false or absent, the SDK reads no advertising id.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/audience/deviceIdentifiersAccepted`.
+                            internal var deviceIdentifiersAccepted: Swift.Bool?
+                            /// Creates a new `audiencePayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - childDirected: True when the app is declared for children or likely used by them. While true, or before /config has loaded, the SDK reads no advertising id.
+                            ///   - deviceIdentifiersAccepted: True when the server keeps device identifiers for this app (device identifiers enabled and not a children's audience). While false or absent, the SDK reads no advertising id.
+                            internal init(
+                                childDirected: Swift.Bool,
+                                deviceIdentifiersAccepted: Swift.Bool? = nil
+                            ) {
+                                self.childDirected = childDirected
+                                self.deviceIdentifiersAccepted = deviceIdentifiersAccepted
+                            }
+                            internal enum CodingKeys: String, CodingKey {
+                                case childDirected
+                                case deviceIdentifiersAccepted
+                            }
+                        }
+                        /// The app's audience, read before any device-signal read (stage 5). Always sent by this server; absent from older servers, which an SDK reads as child-directed.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/audience`.
+                        internal var audience: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.audiencePayload?
+                        /// Kill switches for the SDK's automatic reads; both default true. Always sent by this server.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/signals`.
+                        internal struct signalsPayload: Codable, Hashable, Sendable {
+                            /// False turns off the SDK's consent and device-signal reads (TCF, GPP, US Privacy, GPC, ad id).
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/signals/consentReads`.
+                            internal var consentReads: Swift.Bool
+                            /// False turns off the SDK's automatic device and time fields: model, OS version, device type, connection type, network round trip time, low power mode, time zone, app version and offers render time.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/signals/deviceReads`.
+                            internal var deviceReads: Swift.Bool
+                            /// Creates a new `signalsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - consentReads: False turns off the SDK's consent and device-signal reads (TCF, GPP, US Privacy, GPC, ad id).
+                            ///   - deviceReads: False turns off the SDK's automatic device and time fields: model, OS version, device type, connection type, network round trip time, low power mode, time zone, app version and offers render time.
+                            internal init(
+                                consentReads: Swift.Bool,
+                                deviceReads: Swift.Bool
+                            ) {
+                                self.consentReads = consentReads
+                                self.deviceReads = deviceReads
+                            }
+                            internal enum CodingKeys: String, CodingKey {
+                                case consentReads
+                                case deviceReads
+                            }
+                        }
+                        /// Kill switches for the SDK's automatic reads; both default true. Always sent by this server.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/signals`.
+                        internal var signals: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.signalsPayload?
+                        /// Opt-in switch for earliest-point serving (stage 5); default false (R28). Always sent by this server.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/serving`.
+                        internal struct servingPayload: Codable, Hashable, Sendable {
+                            /// True turns on keyed list reuse (placement and moment), the serve on component appear and the debounced re-serve. False (the default): the launch search's list backs any placement's show while fresh.
+                            ///
+                            /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/serving/earliestPoint`.
+                            internal var earliestPoint: Swift.Bool
+                            /// Creates a new `servingPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - earliestPoint: True turns on keyed list reuse (placement and moment), the serve on component appear and the debounced re-serve. False (the default): the launch search's list backs any placement's show while fresh.
+                            internal init(earliestPoint: Swift.Bool) {
+                                self.earliestPoint = earliestPoint
+                            }
+                            internal enum CodingKeys: String, CodingKey {
+                                case earliestPoint
+                            }
+                        }
+                        /// Opt-in switch for earliest-point serving (stage 5); default false (R28). Always sent by this server.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/serving`.
+                        internal var serving: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.servingPayload?
+                        /// How long a serve handle (one /offers/search answer for one placement and moment) may be reused, in seconds (300). Absent (older server): use 300.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/serveHandleTtlSeconds`.
+                        internal var serveHandleTtlSeconds: Swift.Int?
+                        /// Placement labels for this app that carry a placement rule or pinned variant, or that the publisher marks as giving its own reward. Present whenever the app's placement rules can be read (then empty when none), or, when they cannot, while the app has publisher-rewarded labels (only those listed). Clients scope their offers cache by placement only for labels in this list; when the field is absent (older server) clients keep their pre-2.4 behaviour.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/200/content/json/ruledPlacements`.
                         internal var ruledPlacements: [Swift.String]?
@@ -15618,7 +18395,11 @@ internal enum Operations {
                         ///   - entitlements: Entitlement configuration (IAP or Native mode)
                         ///   - experiments: Experiment configurations
                         ///   - locale: Resolved locale served in this response (language-only, e.g. 'es'). Absent on pre-localization responses.
-                        ///   - ruledPlacements: Placement labels for this app that carry a placement rule or pinned variant. Present whenever the app's placement rules can be read; empty when none. Clients scope their offers cache by placement only for labels in this list; when the field is absent (older server) clients keep their pre-2.4 behaviour.
+                        ///   - audience: The app's audience, read before any device-signal read (stage 5). Always sent by this server; absent from older servers, which an SDK reads as child-directed.
+                        ///   - signals: Kill switches for the SDK's automatic reads; both default true. Always sent by this server.
+                        ///   - serving: Opt-in switch for earliest-point serving (stage 5); default false (R28). Always sent by this server.
+                        ///   - serveHandleTtlSeconds: How long a serve handle (one /offers/search answer for one placement and moment) may be reused, in seconds (300). Absent (older server): use 300.
+                        ///   - ruledPlacements: Placement labels for this app that carry a placement rule or pinned variant, or that the publisher marks as giving its own reward. Present whenever the app's placement rules can be read (then empty when none), or, when they cannot, while the app has publisher-rewarded labels (only those listed). Clients scope their offers cache by placement only for labels in this list; when the field is absent (older server) clients keep their pre-2.4 behaviour.
                         internal init(
                             success: Swift.Bool,
                             ui: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.uiPayload,
@@ -15626,6 +18407,10 @@ internal enum Operations {
                             entitlements: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.entitlementsPayload,
                             experiments: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.experimentsPayload,
                             locale: Swift.String? = nil,
+                            audience: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.audiencePayload? = nil,
+                            signals: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.signalsPayload? = nil,
+                            serving: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.Ok.Body.jsonPayload.servingPayload? = nil,
+                            serveHandleTtlSeconds: Swift.Int? = nil,
                             ruledPlacements: [Swift.String]? = nil
                         ) {
                             self.success = success
@@ -15634,6 +18419,10 @@ internal enum Operations {
                             self.entitlements = entitlements
                             self.experiments = experiments
                             self.locale = locale
+                            self.audience = audience
+                            self.signals = signals
+                            self.serving = serving
+                            self.serveHandleTtlSeconds = serveHandleTtlSeconds
                             self.ruledPlacements = ruledPlacements
                         }
                         internal enum CodingKeys: String, CodingKey {
@@ -15643,6 +18432,10 @@ internal enum Operations {
                             case entitlements
                             case experiments
                             case locale
+                            case audience
+                            case signals
+                            case serving
+                            case serveHandleTtlSeconds
                             case ruledPlacements
                         }
                     }
@@ -15858,6 +18651,88 @@ internal enum Operations {
                     }
                 }
             }
+            internal struct TooManyRequests: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/429/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/429/content/json`.
+                    internal struct jsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/429/content/json/error`.
+                        internal var error: Swift.String
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/429/content/json/details`.
+                        internal var details: OpenAPIRuntime.OpenAPIValueContainer?
+                        /// Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/429/content/json/code`.
+                        internal var code: Swift.String?
+                        /// Creates a new `jsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - error:
+                        ///   - details:
+                        ///   - code: Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        internal init(
+                            error: Swift.String,
+                            details: OpenAPIRuntime.OpenAPIValueContainer? = nil,
+                            code: Swift.String? = nil
+                        ) {
+                            self.error = error
+                            self.details = details
+                            self.code = code
+                        }
+                        internal enum CodingKeys: String, CodingKey {
+                            case error
+                            case details
+                            case code
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/429/content/application\/json`.
+                    case json(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.TooManyRequests.Body.jsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.TooManyRequests.Body.jsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.TooManyRequests.Body
+                /// Creates a new `TooManyRequests`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                internal init(body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.TooManyRequests.Body) {
+                    self.body = body
+                }
+            }
+            /// Default Response
+            ///
+            /// - Remark: Generated from `#/paths//publisher/sdk/v1/config/get/responses/429`.
+            ///
+            /// HTTP response code: `429 tooManyRequests`.
+            case tooManyRequests(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.TooManyRequests)
+            /// The associated value of the enum case if `self` is `.tooManyRequests`.
+            ///
+            /// - Throws: An error if `self` is not `.tooManyRequests`.
+            /// - SeeAlso: `.tooManyRequests`.
+            internal var tooManyRequests: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_config.Output.TooManyRequests {
+                get throws {
+                    switch self {
+                    case let .tooManyRequests(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "tooManyRequests",
+                            response: self
+                        )
+                    }
+                }
+            }
             internal struct InternalServerError: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/config/GET/responses/500/content`.
                 internal enum Body: Sendable, Hashable {
@@ -15971,7 +18846,7 @@ internal enum Operations {
             }
         }
     }
-    /// Initialize user (idempotent). Called on SDK init to ensure user exists. Returns canonical UUID.
+    /// Initialize user (idempotent). Called on SDK init to ensure user exists. Returns canonical UUID. attributes.email and attributes.name are stored only for an app declared adults_only; for any other app they are accepted and ignored, and the response is the same.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/users`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/users/post`.
@@ -16341,7 +19216,7 @@ internal enum Operations {
             }
         }
     }
-    /// Update user identity (anonymous→identified). Updates the user's app_user_id. Called when developer calls SDK.identify() after login. When newUserId already exists (the person signed in before, e.g. on another device), the anonymous user's completed and self-reported offers are copied onto that account, so they stay hidden and cannot be re-claimed. The copy is taken once, at this call: send any queued self-reports BEFORE it. A report for the anonymous user's claim that arrives afterwards is refused if it carries newUserId (404), and recorded on the anonymous user only, not this account, if it carries currentUserId.
+    /// Update user identity (anonymous→identified). Renames an anonymous user's app_user_id. Called when developer calls SDK.identify() after login. attributes.email and attributes.name are stored only for an app declared adults_only; for any other app they are accepted and ignored, and the response is the same. When currentUserId is a known identified user and newUserId is new, a new user is created for newUserId and currentUserId keeps its own. A user is known as identified once identify names it, or the identified_at backfill marks it; the backfill skips UUID-shaped ids, so an older user with one is still renamed. When newUserId already exists (the person signed in before, e.g. on another device), the anonymous user's completed and self-reported offers are copied onto that account: a completed one stays hidden and cannot be re-claimed, and a Yes never earns the prize twice. The copy is taken once, at this call: send any queued self-reports BEFORE it. A report for the anonymous user's claim that arrives afterwards is refused if it carries newUserId (404), and recorded on the anonymous user only, not this account, if it carries currentUserId.
     ///
     /// - Remark: HTTP `PATCH /publisher/sdk/v1/users/identify`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/users/identify/patch`.
@@ -16711,15 +19586,17 @@ internal enum Operations {
             }
         }
     }
-    /// Store targeting attributes against a user, ahead of opening the hosted offer page, so the page URL carries only apiKey and userId instead of the attributes themselves. A URL is written into webview history and into hosting access logs and cannot be unwritten. Idempotent on (app, userId): each call REPLACES the previously stored set rather than merging into it. No expiry — the last set stays authoritative until a newer one arrives, and is removed by a data-subject erasure request.
+    /// Store targeting attributes against a user, ahead of opening the hosted offer page, so the page URL carries only apiKey and userId instead of the attributes themselves. A URL is written into webview history and into hosting access logs and cannot be unwritten.
+    ///
+    /// MERGE. Each call merges into the stored set: a key you send replaces the stored value, a key you omit is kept, and `null` deletes the stored key. `custom` is one key: sending it replaces the whole stored `custom` object. The one exception: `null` does not delete a stored age under 18. Send a corrected age, or use a data-subject erasure request. No expiry: the set stays until a later write changes it or an erasure request removes it.
     ///
     /// Precedence: an attribute sent on an /offers/search or /offers/feed request always WINS over the stored one. The stored set only fills an attribute the request omits.
     ///
     /// LANGUAGE is accepted and ignored: it is never stored. The hosted page and the SDKs send it on each request, else Accept-Language decides.
     ///
-    /// AGE. Send `age` as a whole-number integer. If you hold only a RANGE, send its LOWEST end — "13-17" is sent as 13, never 15 and never 17. Sending the middle of a range silently defeats the under-age check: flooring can never mask a minor, a midpoint can. An age below 18 restricts that user to age-appropriate inventory ranked by the app-level bandit, with NO per-user personalisation — offers are still served. For such a user only `age` and `countryCode` are STORED — the attributes that decide where an offer may legally appear; everything else you sent is discarded, `custom` included, and the response reports `minor`. The instant you sent the set is recorded, so a stored age is aged forward rather than frozen. `dateOfBirth` is refused: `age` carries the same targeting value with far less identifying power.
+    /// AGE. Send `age` as a whole-number integer. If you hold only a RANGE, send its LOWEST end: "13-17" is sent as 13, never 15 and never 17. Sending the middle of a range defeats the under-age check: flooring can never mask a minor, a midpoint can. An age below 13 means no offers on search, feed, show and catalog serve mode. An age of 13 to 17 restricts that user to age-appropriate inventory ranked by the app-level bandit, with NO per-user personalisation. For a user under 18, or any user of an app declared child_directed or with personalization turned off, only `age` and `countryCode` are STORED, the attributes that decide where an offer may legally appear. Every other key, stored or sent, is dropped, `custom` included; for a user under 18 the response reports `minor`. The instant the age was sent is recorded, so a stored age is aged forward rather than frozen. `dateOfBirth` is refused: `age` carries the same targeting value with far less identifying power.
     ///
-    /// GATED KEYS. email, firstName, lastName, mobile, phoneNumber, postcode, postalCode, latitude, longitude and gender are accepted ONLY from an app whose audience is declared adults_only (store-rated 18+). Any other status, including the default, is refused with 400. `age` is NOT gated — it is accepted from any app, because it is what restricts what a user is shown rather than something that identifies them. Unrecognised keys are refused rather than ignored. Authentication: publishable key (X-API-Key: pk_live_* / pk_test_*).
+    /// GATED KEYS. email, firstName, lastName, mobile, phoneNumber, postcode, postalCode, latitude and longitude are stored ONLY for an app whose audience is declared adults_only (store-rated 18+). gender is stored only when the user may be personalized: a known adult in any app not declared child_directed, or a user of unknown age in an app declared adults_only or not_child_directed, when the app has not turned personalization off, and only as female, male or undisclosed (any other gender value is dropped). Otherwise these keys are dropped and the rest of the write is stored; the call does not fail. latitude and longitude are used only to match geofenced (local) offers, never for ranking or analytics. `age` is NOT gated: it is accepted from any app, because it restricts what a user is shown rather than identifying them. Unrecognised keys are refused with 400 rather than ignored. Authentication: publishable key (X-API-Key: pk_live_* / pk_test_*).
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/users/attributes`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/users/attributes/post`.
@@ -16746,7 +19623,7 @@ internal enum Operations {
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/users/attributes/POST/requestBody/json/userId`.
                     internal var userId: Swift.String
-                    /// Attributes to store against this user. REPLACES any previously stored set.
+                    /// Attributes to merge into this user's stored set. A key you send replaces the stored value, a key you omit is kept, and `null` deletes the stored key (`custom` is one key, replaced whole). Exception: `null` does not delete a stored age under 18; send a corrected age or use a data-subject erasure request instead.
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/users/attributes/POST/requestBody/json/attributes`.
                     internal struct attributesPayload: Codable, Hashable, Sendable {
@@ -16796,7 +19673,11 @@ internal enum Operations {
                         }
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/users/attributes/POST/requestBody/json/attributes/custom`.
                         internal var custom: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_users_sol_attributes.Input.Body.jsonPayload.attributesPayload.customPayload?
-                        /// Whole years, as an integer. Accepted from ANY app. If you hold only a RANGE, send its LOWEST end: "13-17" is sent as 13, never 15 or 17. Flooring can never mask a minor and a midpoint can. Offers are STILL SERVED to a user under 18 — sending a real age never switches anyone's offers off. It restricts them to inventory appropriate to their age, ranked by the app-level bandit, with no per-user personalisation. Do not send a date of birth — it is refused. Stored with the time you sent it, so the age we act on is aged forward rather than frozen.
+                        /// Category keys the user chose in your app (for example "fitness"). Replaces the user's stored set; `null` or `[]` clears it, and omitting the key keeps it. Unknown or retired keys are ignored. Not stored for a user under 18 or from a child-directed app.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/users/attributes/POST/requestBody/json/attributes/preferredCategories`.
+                        internal var preferredCategories: [Swift.String]?
+                        /// Whole years, as an integer. Accepted from ANY app. If you hold only a RANGE, send its LOWEST end: "13-17" is sent as 13, never 15 or 17. Flooring can never mask a minor and a midpoint can. A stored age under 13 means no offers on search, feed, show and catalog serve mode. A user aged 13 to 17 is still served, from inventory appropriate to their age, ranked by the app-level bandit, with no per-user personalisation. Do not send a date of birth; it is refused. Stored with the time you sent it, so the age we act on is aged forward rather than frozen. `null` deletes an adult age but not an age under 18: send a corrected age or use a data-subject erasure request.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/users/attributes/POST/requestBody/json/attributes/age`.
                         internal var age: Swift.Int?
@@ -16814,11 +19695,11 @@ internal enum Operations {
                         internal var postcode: Swift.String?
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/users/attributes/POST/requestBody/json/attributes/postalCode`.
                         internal var postalCode: Swift.String?
-                        /// Decimal degrees as string (e.g., "37.7749")
+                        /// Decimal degrees as string (e.g., "37.7749"). Used only to match geofenced (local) offers.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/users/attributes/POST/requestBody/json/attributes/latitude`.
                         internal var latitude: Swift.String?
-                        /// Decimal degrees as string (e.g., "-122.4194")
+                        /// Decimal degrees as string (e.g., "-122.4194"). Used only to match geofenced (local) offers.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/users/attributes/POST/requestBody/json/attributes/longitude`.
                         internal var longitude: Swift.String?
@@ -16839,7 +19720,8 @@ internal enum Operations {
                         ///   - lastActiveDate:
                         ///   - totalSessions:
                         ///   - custom:
-                        ///   - age: Whole years, as an integer. Accepted from ANY app. If you hold only a RANGE, send its LOWEST end: "13-17" is sent as 13, never 15 or 17. Flooring can never mask a minor and a midpoint can. Offers are STILL SERVED to a user under 18 — sending a real age never switches anyone's offers off. It restricts them to inventory appropriate to their age, ranked by the app-level bandit, with no per-user personalisation. Do not send a date of birth — it is refused. Stored with the time you sent it, so the age we act on is aged forward rather than frozen.
+                        ///   - preferredCategories: Category keys the user chose in your app (for example "fitness"). Replaces the user's stored set; `null` or `[]` clears it, and omitting the key keeps it. Unknown or retired keys are ignored. Not stored for a user under 18 or from a child-directed app.
+                        ///   - age: Whole years, as an integer. Accepted from ANY app. If you hold only a RANGE, send its LOWEST end: "13-17" is sent as 13, never 15 or 17. Flooring can never mask a minor and a midpoint can. A stored age under 13 means no offers on search, feed, show and catalog serve mode. A user aged 13 to 17 is still served, from inventory appropriate to their age, ranked by the app-level bandit, with no per-user personalisation. Do not send a date of birth; it is refused. Stored with the time you sent it, so the age we act on is aged forward rather than frozen. `null` deletes an adult age but not an age under 18: send a corrected age or use a data-subject erasure request.
                         ///   - email:
                         ///   - firstName:
                         ///   - lastName:
@@ -16847,8 +19729,8 @@ internal enum Operations {
                         ///   - phoneNumber:
                         ///   - postcode:
                         ///   - postalCode:
-                        ///   - latitude: Decimal degrees as string (e.g., "37.7749")
-                        ///   - longitude: Decimal degrees as string (e.g., "-122.4194")
+                        ///   - latitude: Decimal degrees as string (e.g., "37.7749"). Used only to match geofenced (local) offers.
+                        ///   - longitude: Decimal degrees as string (e.g., "-122.4194"). Used only to match geofenced (local) offers.
                         ///   - gender:
                         internal init(
                             countryCode: Swift.String? = nil,
@@ -16863,6 +19745,7 @@ internal enum Operations {
                             lastActiveDate: Swift.String? = nil,
                             totalSessions: Swift.String? = nil,
                             custom: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_users_sol_attributes.Input.Body.jsonPayload.attributesPayload.customPayload? = nil,
+                            preferredCategories: [Swift.String]? = nil,
                             age: Swift.Int? = nil,
                             email: Swift.String? = nil,
                             firstName: Swift.String? = nil,
@@ -16887,6 +19770,7 @@ internal enum Operations {
                             self.lastActiveDate = lastActiveDate
                             self.totalSessions = totalSessions
                             self.custom = custom
+                            self.preferredCategories = preferredCategories
                             self.age = age
                             self.email = email
                             self.firstName = firstName
@@ -16912,6 +19796,7 @@ internal enum Operations {
                             case lastActiveDate
                             case totalSessions
                             case custom
+                            case preferredCategories
                             case age
                             case email
                             case firstName
@@ -16925,7 +19810,7 @@ internal enum Operations {
                             case gender
                         }
                     }
-                    /// Attributes to store against this user. REPLACES any previously stored set.
+                    /// Attributes to merge into this user's stored set. A key you send replaces the stored value, a key you omit is kept, and `null` deletes the stored key (`custom` is one key, replaced whole). Exception: `null` does not delete a stored age under 18; send a corrected age or use a data-subject erasure request instead.
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/users/attributes/POST/requestBody/json/attributes`.
                     internal var attributes: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_users_sol_attributes.Input.Body.jsonPayload.attributesPayload
@@ -16933,7 +19818,7 @@ internal enum Operations {
                     ///
                     /// - Parameters:
                     ///   - userId: User ID from SDK (anonymous UUID or identified)
-                    ///   - attributes: Attributes to store against this user. REPLACES any previously stored set.
+                    ///   - attributes: Attributes to merge into this user's stored set. A key you send replaces the stored value, a key you omit is kept, and `null` deletes the stored key (`custom` is one key, replaced whole). Exception: `null` does not delete a stored age under 18; send a corrected age or use a data-subject erasure request instead.
                     internal init(
                         userId: Swift.String,
                         attributes: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_users_sol_attributes.Input.Body.jsonPayload.attributesPayload
@@ -16975,11 +19860,11 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/users/attributes/POST/responses/200/content/json/userId`.
                         internal var userId: Swift.String
-                        /// ISO 8601 instant the set was recorded; what a stored age is aged forward from
+                        /// ISO 8601 instant this write was processed. A stored age is aged forward from when the age was last sent, not from this instant.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/users/attributes/POST/responses/200/content/json/storedAt`.
                         internal var storedAt: Swift.String
-                        /// True when the supplied age was under 18. Offers are STILL served to this user — from age-appropriate inventory only, ranked by the app-level bandit, with no per-user personalisation. Only `age` and `countryCode` are kept for this user. Everything else you sent is DISCARDED, including `custom`, `city`, `state`, `region` and the subscription and billing fields — a profile that may not be targeted on has no purpose. Re-send the set once they are 18 and it is stored in full.
+                        /// True when the user's age is under 18 now (from this write, or a stored age aged forward). Under 13: no offers. 13 to 17: still served, from age-appropriate inventory only, ranked by the app-level bandit, with no per-user personalisation. Only `age` and `countryCode` are kept for this user; every other key, stored or sent, is dropped, `custom` included. Once they are 18, re-send the keys you want stored.
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/users/attributes/POST/responses/200/content/json/minor`.
                         internal var minor: Swift.Bool
@@ -16988,8 +19873,8 @@ internal enum Operations {
                         /// - Parameters:
                         ///   - success:
                         ///   - userId: Canonical user UUID
-                        ///   - storedAt: ISO 8601 instant the set was recorded; what a stored age is aged forward from
-                        ///   - minor: True when the supplied age was under 18. Offers are STILL served to this user — from age-appropriate inventory only, ranked by the app-level bandit, with no per-user personalisation. Only `age` and `countryCode` are kept for this user. Everything else you sent is DISCARDED, including `custom`, `city`, `state`, `region` and the subscription and billing fields — a profile that may not be targeted on has no purpose. Re-send the set once they are 18 and it is stored in full.
+                        ///   - storedAt: ISO 8601 instant this write was processed. A stored age is aged forward from when the age was last sent, not from this instant.
+                        ///   - minor: True when the user's age is under 18 now (from this write, or a stored age aged forward). Under 13: no offers. 13 to 17: still served, from age-appropriate inventory only, ranked by the app-level bandit, with no per-user personalisation. Only `age` and `countryCode` are kept for this user; every other key, stored or sent, is dropped, `custom` included. Once they are 18, re-send the keys you want stored.
                         internal init(
                             success: Swift.Bool,
                             userId: Swift.String,
@@ -18182,7 +21067,7 @@ internal enum Operations {
             }
         }
     }
-    /// Simulate a conversion postback for the Halcyon Stream campaign. Unauthenticated; hard-scoped to the demo campaign at the service layer.
+    /// Simulate a conversion postback for the Halcyon Stream campaign. Unauthenticated; hard-scoped to the demo campaign at the service layer. Any other transaction answers 404, the same as an unknown id.
     ///
     /// - Remark: HTTP `POST /publisher/sdk/v1/test/conversions/complete`.
     /// - Remark: Generated from `#/paths//publisher/sdk/v1/test/conversions/complete/post`.
@@ -18405,88 +21290,6 @@ internal enum Operations {
                     }
                 }
             }
-            internal struct Forbidden: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/publisher/sdk/v1/test/conversions/complete/POST/responses/403/content`.
-                internal enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/test/conversions/complete/POST/responses/403/content/json`.
-                    internal struct jsonPayload: Codable, Hashable, Sendable {
-                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/test/conversions/complete/POST/responses/403/content/json/error`.
-                        internal var error: Swift.String
-                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/test/conversions/complete/POST/responses/403/content/json/details`.
-                        internal var details: OpenAPIRuntime.OpenAPIValueContainer?
-                        /// Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
-                        ///
-                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/test/conversions/complete/POST/responses/403/content/json/code`.
-                        internal var code: Swift.String?
-                        /// Creates a new `jsonPayload`.
-                        ///
-                        /// - Parameters:
-                        ///   - error:
-                        ///   - details:
-                        ///   - code: Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
-                        internal init(
-                            error: Swift.String,
-                            details: OpenAPIRuntime.OpenAPIValueContainer? = nil,
-                            code: Swift.String? = nil
-                        ) {
-                            self.error = error
-                            self.details = details
-                            self.code = code
-                        }
-                        internal enum CodingKeys: String, CodingKey {
-                            case error
-                            case details
-                            case code
-                        }
-                    }
-                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/test/conversions/complete/POST/responses/403/content/application\/json`.
-                    case json(Operations.post_sol_publisher_sol_sdk_sol_v1_sol_test_sol_conversions_sol_complete.Output.Forbidden.Body.jsonPayload)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    internal var json: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_test_sol_conversions_sol_complete.Output.Forbidden.Body.jsonPayload {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                internal var body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_test_sol_conversions_sol_complete.Output.Forbidden.Body
-                /// Creates a new `Forbidden`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                internal init(body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_test_sol_conversions_sol_complete.Output.Forbidden.Body) {
-                    self.body = body
-                }
-            }
-            /// Default Response
-            ///
-            /// - Remark: Generated from `#/paths//publisher/sdk/v1/test/conversions/complete/post/responses/403`.
-            ///
-            /// HTTP response code: `403 forbidden`.
-            case forbidden(Operations.post_sol_publisher_sol_sdk_sol_v1_sol_test_sol_conversions_sol_complete.Output.Forbidden)
-            /// The associated value of the enum case if `self` is `.forbidden`.
-            ///
-            /// - Throws: An error if `self` is not `.forbidden`.
-            /// - SeeAlso: `.forbidden`.
-            internal var forbidden: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_test_sol_conversions_sol_complete.Output.Forbidden {
-                get throws {
-                    switch self {
-                    case let .forbidden(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "forbidden",
-                            response: self
-                        )
-                    }
-                }
-            }
             internal struct NotFound: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/test/conversions/complete/POST/responses/404/content`.
                 internal enum Body: Sendable, Hashable {
@@ -18629,7 +21432,7 @@ internal enum Operations {
                     internal var campaignId: Swift.String
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/leads/POST/requestBody/json/email`.
                     internal var email: Swift.String
-                    /// Optional BCP 47 language tag (e.g. "es", "pt-BR"), from the host's language override. Wins over Accept-Language; only the language subtag is used (nb is served as no; iw, in, ji, jw as he, id, yi, jv), and only when the app has it enabled, else Accept-Language, then the app default. A tag the SDKs would refuse (malformed, underscores, or an extended language subtag such as zh-yue-HK) is 400 with details.code INVALID_LANGUAGE. The lead's emails go out in the language served.
+                    /// Optional BCP 47 language tag (e.g. "es", "pt-BR"), from the host's language override. Wins over Accept-Language; only the language subtag is used (nb is served as no; iw, in, ji, jw as he, id, yi, jv; ars and arb as ar; cmn as zh), and only when the app has it enabled, else Accept-Language, then the app default. A Traditional Chinese tag (Hant script, or TW, HK or MO with no Hans script) never matches zh, which is Simplified. A tag the SDKs would refuse (malformed, underscores, or an extended language subtag such as zh-yue-HK) is 400 with details.code INVALID_LANGUAGE. The lead's emails go out in the language served.
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/leads/POST/requestBody/json/language`.
                     internal var language: Swift.String?
@@ -18637,7 +21440,7 @@ internal enum Operations {
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/leads/POST/requestBody/json/trialDurationDays`.
                     internal var trialDurationDays: Swift.Int?
-                    /// Client-issued UUID v4 used as the conversion attribution id; substituted into the sponsor URL at email-send time.
+                    /// Client-issued UUID v4 used as the conversion attribution id; substituted into the sponsor URL at email-send time. An id that already belongs to a different claim is never bound: a caller with an existing lead for this campaign keeps that lead's id, an id backing this app's lead for the same campaign and email returns that lead, and otherwise the server uses a fresh id.
                     ///
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/leads/POST/requestBody/json/transactionId`.
                     internal var transactionId: Swift.String
@@ -18658,9 +21461,9 @@ internal enum Operations {
                     ///   - userId:
                     ///   - campaignId:
                     ///   - email:
-                    ///   - language: Optional BCP 47 language tag (e.g. "es", "pt-BR"), from the host's language override. Wins over Accept-Language; only the language subtag is used (nb is served as no; iw, in, ji, jw as he, id, yi, jv), and only when the app has it enabled, else Accept-Language, then the app default. A tag the SDKs would refuse (malformed, underscores, or an extended language subtag such as zh-yue-HK) is 400 with details.code INVALID_LANGUAGE. The lead's emails go out in the language served.
+                    ///   - language: Optional BCP 47 language tag (e.g. "es", "pt-BR"), from the host's language override. Wins over Accept-Language; only the language subtag is used (nb is served as no; iw, in, ji, jw as he, id, yi, jv; ars and arb as ar; cmn as zh), and only when the app has it enabled, else Accept-Language, then the app default. A Traditional Chinese tag (Hant script, or TW, HK or MO with no Hans script) never matches zh, which is Simplified. A tag the SDKs would refuse (malformed, underscores, or an extended language subtag such as zh-yue-HK) is 400 with details.code INVALID_LANGUAGE. The lead's emails go out in the language served.
                     ///   - trialDurationDays: Trial length in days as reported by StoreKit; drives reminder scheduling.
-                    ///   - transactionId: Client-issued UUID v4 used as the conversion attribution id; substituted into the sponsor URL at email-send time.
+                    ///   - transactionId: Client-issued UUID v4 used as the conversion attribution id; substituted into the sponsor URL at email-send time. An id that already belongs to a different claim is never bound: a caller with an existing lead for this campaign keeps that lead's id, an id backing this app's lead for the same campaign and email returns that lead, and otherwise the server uses a fresh id.
                     ///   - useCase: Which Encore surface the user claimed from. Persisted on the transaction this route creates, so the server-side completion — built from that row alone, with no client context — can be split by use case, along with the payout booked on it. Absent means 'churn-intervention'.
                     internal init(
                         userId: Swift.String,
@@ -19181,7 +21984,7 @@ internal enum Operations {
                     self.body = body
                 }
             }
-            /// Default Response
+            /// Reveal recorded.
             ///
             /// - Remark: Generated from `#/paths//publisher/sdk/v1/tester-reveal/post/responses/204`.
             ///
@@ -19574,21 +22377,29 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/redemptions/claim/POST/responses/200/content/json/offerUrl`.
                         internal var offerUrl: Swift.String
+                        /// Transaction this claim created, or reused on a re-claim
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/redemptions/claim/POST/responses/200/content/json/transactionId`.
+                        internal var transactionId: Swift.String
                         /// Creates a new `jsonPayload`.
                         ///
                         /// - Parameters:
                         ///   - claimToken: Opaque token addressing this redemption (status-page URL + email/SMS)
                         ///   - offerUrl: Attributable partner offer link (tracking params appended + TRANSACTION_ID substituted). Raw destination when no tracking params; "" when no destination configured.
+                        ///   - transactionId: Transaction this claim created, or reused on a re-claim
                         internal init(
                             claimToken: Swift.String,
-                            offerUrl: Swift.String
+                            offerUrl: Swift.String,
+                            transactionId: Swift.String
                         ) {
                             self.claimToken = claimToken
                             self.offerUrl = offerUrl
+                            self.transactionId = transactionId
                         }
                         internal enum CodingKeys: String, CodingKey {
                             case claimToken
                             case offerUrl
+                            case transactionId
                         }
                     }
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/redemptions/claim/POST/responses/200/content/application\/json`.
@@ -20167,21 +22978,29 @@ internal enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/publisher/sdk/v1/redemptions/send-offer-email/POST/responses/200/content/json/offerUrl`.
                         internal var offerUrl: Swift.String
+                        /// Transaction this claim created, or reused on a re-claim
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/redemptions/send-offer-email/POST/responses/200/content/json/transactionId`.
+                        internal var transactionId: Swift.String
                         /// Creates a new `jsonPayload`.
                         ///
                         /// - Parameters:
                         ///   - claimToken: Opaque token addressing this redemption (status-page URL + email/SMS)
                         ///   - offerUrl: Attributable partner offer link (tracking params appended + TRANSACTION_ID substituted). Raw destination when no tracking params; "" when no destination configured.
+                        ///   - transactionId: Transaction this claim created, or reused on a re-claim
                         internal init(
                             claimToken: Swift.String,
-                            offerUrl: Swift.String
+                            offerUrl: Swift.String,
+                            transactionId: Swift.String
                         ) {
                             self.claimToken = claimToken
                             self.offerUrl = offerUrl
+                            self.transactionId = transactionId
                         }
                         internal enum CodingKeys: String, CodingKey {
                             case claimToken
                             case offerUrl
+                            case transactionId
                         }
                     }
                     /// - Remark: Generated from `#/paths/publisher/sdk/v1/redemptions/send-offer-email/POST/responses/200/content/application\/json`.
@@ -22337,7 +25156,7 @@ internal enum Operations {
                 /// - Remark: Generated from `#/paths/publisher/sdk/v1/redemptions/{claimToken}/redeem/POST/requestBody/content/application\/json`.
                 case json(Operations.post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem.Input.Body.jsonPayload)
             }
-            internal var body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem.Input.Body?
+            internal var body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem.Input.Body
             /// Creates a new `Input`.
             ///
             /// - Parameters:
@@ -22347,7 +25166,7 @@ internal enum Operations {
             internal init(
                 path: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem.Input.Path,
                 headers: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem.Input.Headers = .init(),
-                body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem.Input.Body? = nil
+                body: Operations.post_sol_publisher_sol_sdk_sol_v1_sol_redemptions_sol__lcub_claimToken_rcub__sol_redeem.Input.Body
             ) {
                 self.path = path
                 self.headers = headers
@@ -24154,6 +26973,648 @@ internal enum Operations {
             }
         }
     }
+    /// Server-to-server only (HMAC; the signature covers the query string). Returns the link that sends this user back to an unfinished offer, or `claimUrl: null` with a `reason`. 404 unless the claim belongs to an app in your project (and, when `userId` is sent, that user owns it); a claim of an erased user is always 404, and a test key sees only claims made in a development environment. Leaving out `userId` skips the ownership check, so sending the link to the right user is up to you; a claim made before identify() keeps its pre-identify owner, so omit `userId` to reach it.
+    ///
+    /// - Remark: HTTP `GET /publisher/sdk/v1/transactions/{transactionId}/claim-url`.
+    /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/claim-url/get`.
+    internal enum get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url {
+        internal static let id: Swift.String = "get/publisher/sdk/v1/transactions/{transactionId}/claim-url"
+        internal struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/path`.
+            internal struct Path: Sendable, Hashable {
+                /// The claim's transaction id (the id the advertiser link carries).
+                ///
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/path/transactionId`.
+                internal var transactionId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - transactionId: The claim's transaction id (the id the advertiser link carries).
+                internal init(transactionId: Swift.String) {
+                    self.transactionId = transactionId
+                }
+            }
+            internal var path: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Input.Path
+            /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/query`.
+            internal struct Query: Sendable, Hashable {
+                /// Your app user id that owns the claim. When sent, a claim owned by another user is 404. Leaving it out skips the ownership check, so making sure the link reaches the right user is up to you. A claim made before identify() keeps its pre-identify owner: omit userId to reach it.
+                ///
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/query/userId`.
+                internal var userId: Swift.String?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - userId: Your app user id that owns the claim. When sent, a claim owned by another user is 404. Leaving it out skips the ownership check, so making sure the link reaches the right user is up to you. A claim made before identify() keeps its pre-identify owner: omit userId to reach it.
+                internal init(userId: Swift.String? = nil) {
+                    self.userId = userId
+                }
+            }
+            internal var query: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Input.Query
+            /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/header`.
+            internal struct Headers: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/header/x-api-key`.
+                internal var x_hyphen_api_hyphen_key: Swift.String
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/header/x-signature`.
+                internal var x_hyphen_signature: Swift.String
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/header/x-timestamp`.
+                internal var x_hyphen_timestamp: Swift.String
+                internal var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - x_hyphen_api_hyphen_key:
+                ///   - x_hyphen_signature:
+                ///   - x_hyphen_timestamp:
+                ///   - accept:
+                internal init(
+                    x_hyphen_api_hyphen_key: Swift.String,
+                    x_hyphen_signature: Swift.String,
+                    x_hyphen_timestamp: Swift.String,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.x_hyphen_api_hyphen_key = x_hyphen_api_hyphen_key
+                    self.x_hyphen_signature = x_hyphen_signature
+                    self.x_hyphen_timestamp = x_hyphen_timestamp
+                    self.accept = accept
+                }
+            }
+            internal var headers: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - query:
+            ///   - headers:
+            internal init(
+                path: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Input.Path,
+                query: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Input.Query = .init(),
+                headers: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Input.Headers
+            ) {
+                self.path = path
+                self.query = query
+                self.headers = headers
+            }
+        }
+        internal enum Output: Sendable, Hashable {
+            internal struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/200/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/200/content/json`.
+                    internal struct jsonPayload: Codable, Hashable, Sendable {
+                        /// The link that sends this user back to the offer, with their transaction id in it. Whoever opens it completes the offer as this user, so send it only to them and keep it out of logs. Null when there is no link; `reason` says why.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/200/content/json/claimUrl`.
+                        internal var claimUrl: Swift.String?
+                        /// `advertiser`: the advertiser's own link, with no expiry set by Encore. More values may be added; any value still means `claimUrl` is a link.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/200/content/json/linkType`.
+                        internal var linkType: Swift.String
+                        /// When `claimUrl` stops working, if Encore sets an expiry. Null for `advertiser` links.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/200/content/json/expiresAt`.
+                        internal var expiresAt: Foundation.Date?
+                        /// Why `claimUrl` is null: `completed`, `revoked`, `closed`, `demo`, `campaign_inactive`, `not_per_user` or `no_destination`. Treat any other value as no link. Null when there is a link.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/200/content/json/reason`.
+                        internal var reason: Swift.String?
+                        /// The campaign this claim is for.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/200/content/json/campaignId`.
+                        internal var campaignId: Swift.String
+                        /// `open`, `completed` or `closed`. Treat any other value as closed.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/200/content/json/status`.
+                        internal var status: Swift.String
+                        /// True when the claim was made in a development environment (a test key or a debug build).
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/200/content/json/isTestRequest`.
+                        internal var isTestRequest: Swift.Bool
+                        /// Creates a new `jsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - claimUrl: The link that sends this user back to the offer, with their transaction id in it. Whoever opens it completes the offer as this user, so send it only to them and keep it out of logs. Null when there is no link; `reason` says why.
+                        ///   - linkType: `advertiser`: the advertiser's own link, with no expiry set by Encore. More values may be added; any value still means `claimUrl` is a link.
+                        ///   - expiresAt: When `claimUrl` stops working, if Encore sets an expiry. Null for `advertiser` links.
+                        ///   - reason: Why `claimUrl` is null: `completed`, `revoked`, `closed`, `demo`, `campaign_inactive`, `not_per_user` or `no_destination`. Treat any other value as no link. Null when there is a link.
+                        ///   - campaignId: The campaign this claim is for.
+                        ///   - status: `open`, `completed` or `closed`. Treat any other value as closed.
+                        ///   - isTestRequest: True when the claim was made in a development environment (a test key or a debug build).
+                        internal init(
+                            claimUrl: Swift.String? = nil,
+                            linkType: Swift.String,
+                            expiresAt: Foundation.Date? = nil,
+                            reason: Swift.String? = nil,
+                            campaignId: Swift.String,
+                            status: Swift.String,
+                            isTestRequest: Swift.Bool
+                        ) {
+                            self.claimUrl = claimUrl
+                            self.linkType = linkType
+                            self.expiresAt = expiresAt
+                            self.reason = reason
+                            self.campaignId = campaignId
+                            self.status = status
+                            self.isTestRequest = isTestRequest
+                        }
+                        internal enum CodingKeys: String, CodingKey {
+                            case claimUrl
+                            case linkType
+                            case expiresAt
+                            case reason
+                            case campaignId
+                            case status
+                            case isTestRequest
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/200/content/application\/json`.
+                    case json(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.Ok.Body.jsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.Ok.Body.jsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                internal init(body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Default Response
+            ///
+            /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/claim-url/get/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            internal var ok: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/400/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/400/content/json`.
+                    internal struct jsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/400/content/json/error`.
+                        internal var error: Swift.String
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/400/content/json/details`.
+                        internal var details: OpenAPIRuntime.OpenAPIValueContainer?
+                        /// Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/400/content/json/code`.
+                        internal var code: Swift.String?
+                        /// Creates a new `jsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - error:
+                        ///   - details:
+                        ///   - code: Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        internal init(
+                            error: Swift.String,
+                            details: OpenAPIRuntime.OpenAPIValueContainer? = nil,
+                            code: Swift.String? = nil
+                        ) {
+                            self.error = error
+                            self.details = details
+                            self.code = code
+                        }
+                        internal enum CodingKeys: String, CodingKey {
+                            case error
+                            case details
+                            case code
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/400/content/application\/json`.
+                    case json(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.BadRequest.Body.jsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.BadRequest.Body.jsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                internal init(body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// Default Response
+            ///
+            /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/claim-url/get/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            internal var badRequest: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct Unauthorized: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/401/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/401/content/json`.
+                    internal struct jsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/401/content/json/error`.
+                        internal var error: Swift.String
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/401/content/json/details`.
+                        internal var details: OpenAPIRuntime.OpenAPIValueContainer?
+                        /// Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/401/content/json/code`.
+                        internal var code: Swift.String?
+                        /// Creates a new `jsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - error:
+                        ///   - details:
+                        ///   - code: Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        internal init(
+                            error: Swift.String,
+                            details: OpenAPIRuntime.OpenAPIValueContainer? = nil,
+                            code: Swift.String? = nil
+                        ) {
+                            self.error = error
+                            self.details = details
+                            self.code = code
+                        }
+                        internal enum CodingKeys: String, CodingKey {
+                            case error
+                            case details
+                            case code
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/401/content/application\/json`.
+                    case json(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.Unauthorized.Body.jsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.Unauthorized.Body.jsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.Unauthorized.Body
+                /// Creates a new `Unauthorized`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                internal init(body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.Unauthorized.Body) {
+                    self.body = body
+                }
+            }
+            /// Default Response
+            ///
+            /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/claim-url/get/responses/401`.
+            ///
+            /// HTTP response code: `401 unauthorized`.
+            case unauthorized(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.Unauthorized)
+            /// The associated value of the enum case if `self` is `.unauthorized`.
+            ///
+            /// - Throws: An error if `self` is not `.unauthorized`.
+            /// - SeeAlso: `.unauthorized`.
+            internal var unauthorized: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.Unauthorized {
+                get throws {
+                    switch self {
+                    case let .unauthorized(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unauthorized",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct NotFound: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/404/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/404/content/json`.
+                    internal struct jsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/404/content/json/error`.
+                        internal var error: Swift.String
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/404/content/json/details`.
+                        internal var details: OpenAPIRuntime.OpenAPIValueContainer?
+                        /// Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/404/content/json/code`.
+                        internal var code: Swift.String?
+                        /// Creates a new `jsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - error:
+                        ///   - details:
+                        ///   - code: Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        internal init(
+                            error: Swift.String,
+                            details: OpenAPIRuntime.OpenAPIValueContainer? = nil,
+                            code: Swift.String? = nil
+                        ) {
+                            self.error = error
+                            self.details = details
+                            self.code = code
+                        }
+                        internal enum CodingKeys: String, CodingKey {
+                            case error
+                            case details
+                            case code
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/404/content/application\/json`.
+                    case json(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.NotFound.Body.jsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.NotFound.Body.jsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.NotFound.Body
+                /// Creates a new `NotFound`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                internal init(body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.NotFound.Body) {
+                    self.body = body
+                }
+            }
+            /// Default Response
+            ///
+            /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/claim-url/get/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.NotFound)
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            internal var notFound: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.NotFound {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct TooManyRequests: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/429/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/429/content/json`.
+                    internal struct jsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/429/content/json/error`.
+                        internal var error: Swift.String
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/429/content/json/details`.
+                        internal var details: OpenAPIRuntime.OpenAPIValueContainer?
+                        /// Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/429/content/json/code`.
+                        internal var code: Swift.String?
+                        /// Creates a new `jsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - error:
+                        ///   - details:
+                        ///   - code: Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        internal init(
+                            error: Swift.String,
+                            details: OpenAPIRuntime.OpenAPIValueContainer? = nil,
+                            code: Swift.String? = nil
+                        ) {
+                            self.error = error
+                            self.details = details
+                            self.code = code
+                        }
+                        internal enum CodingKeys: String, CodingKey {
+                            case error
+                            case details
+                            case code
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/429/content/application\/json`.
+                    case json(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.TooManyRequests.Body.jsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.TooManyRequests.Body.jsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.TooManyRequests.Body
+                /// Creates a new `TooManyRequests`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                internal init(body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.TooManyRequests.Body) {
+                    self.body = body
+                }
+            }
+            /// Default Response
+            ///
+            /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/claim-url/get/responses/429`.
+            ///
+            /// HTTP response code: `429 tooManyRequests`.
+            case tooManyRequests(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.TooManyRequests)
+            /// The associated value of the enum case if `self` is `.tooManyRequests`.
+            ///
+            /// - Throws: An error if `self` is not `.tooManyRequests`.
+            /// - SeeAlso: `.tooManyRequests`.
+            internal var tooManyRequests: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.TooManyRequests {
+                get throws {
+                    switch self {
+                    case let .tooManyRequests(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "tooManyRequests",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct InternalServerError: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/500/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/500/content/json`.
+                    internal struct jsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/500/content/json/error`.
+                        internal var error: Swift.String
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/500/content/json/details`.
+                        internal var details: OpenAPIRuntime.OpenAPIValueContainer?
+                        /// Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        ///
+                        /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/500/content/json/code`.
+                        internal var code: Swift.String?
+                        /// Creates a new `jsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - error:
+                        ///   - details:
+                        ///   - code: Machine-readable reason, set only on the few errors a client must branch on (each route that sets one says so in its description) and absent on every other. Treat an unknown value as absent.
+                        internal init(
+                            error: Swift.String,
+                            details: OpenAPIRuntime.OpenAPIValueContainer? = nil,
+                            code: Swift.String? = nil
+                        ) {
+                            self.error = error
+                            self.details = details
+                            self.code = code
+                        }
+                        internal enum CodingKeys: String, CodingKey {
+                            case error
+                            case details
+                            case code
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/publisher/sdk/v1/transactions/{transactionId}/claim-url/GET/responses/500/content/application\/json`.
+                    case json(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.InternalServerError.Body.jsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.InternalServerError.Body.jsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.InternalServerError.Body
+                /// Creates a new `InternalServerError`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                internal init(body: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.InternalServerError.Body) {
+                    self.body = body
+                }
+            }
+            /// Default Response
+            ///
+            /// - Remark: Generated from `#/paths//publisher/sdk/v1/transactions/{transactionId}/claim-url/get/responses/500`.
+            ///
+            /// HTTP response code: `500 internalServerError`.
+            case internalServerError(Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.InternalServerError)
+            /// The associated value of the enum case if `self` is `.internalServerError`.
+            ///
+            /// - Throws: An error if `self` is not `.internalServerError`.
+            /// - SeeAlso: `.internalServerError`.
+            internal var internalServerError: Operations.get_sol_publisher_sol_sdk_sol_v1_sol_transactions_sol__lcub_transactionId_rcub__sol_claim_hyphen_url.Output.InternalServerError {
+                get throws {
+                    switch self {
+                    case let .internalServerError(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "internalServerError",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        internal enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            internal init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            internal var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            internal static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// Ingest analytics events (single or batch). Validates with Zod and enqueues to Kafka.
     ///
     /// - Remark: HTTP `POST /v1/events`.
@@ -24345,7 +27806,7 @@ internal enum Operations {
                 /// - Remark: Generated from `#/paths/v1/events/POST/requestBody/content/application\/json`.
                 case json(Operations.post_sol_v1_sol_events.Input.Body.jsonPayload)
             }
-            internal var body: Operations.post_sol_v1_sol_events.Input.Body?
+            internal var body: Operations.post_sol_v1_sol_events.Input.Body
             /// Creates a new `Input`.
             ///
             /// - Parameters:
@@ -24353,7 +27814,7 @@ internal enum Operations {
             ///   - body:
             internal init(
                 headers: Operations.post_sol_v1_sol_events.Input.Headers = .init(),
-                body: Operations.post_sol_v1_sol_events.Input.Body? = nil
+                body: Operations.post_sol_v1_sol_events.Input.Body
             ) {
                 self.headers = headers
                 self.body = body

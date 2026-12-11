@@ -5,18 +5,22 @@
 
 import Foundation
 
-/// Protocol defining the interface for error providers.
-///
-/// Providers are adapters that forward errors to external services
-/// (Sentry, Console, etc.).
+/// An adapter that forwards an error report to one destination (the backend, or Sentry as its fallback).
 internal protocol ErrorProvider: Sendable {
-    /// Report an error with its context and optional underlying system error.
-    /// - Parameters:
-    ///   - error: The domain error (EncoreError)
-    ///   - underlying: The underlying system error (e.g., URLError) for stack traces
-    ///   - context: Where the error occurred
-    ///   - location: Source location (file:line function) for debugging
-    ///   - sdkVersion: SDK version for debugging/tracking
-    ///   - userId: Current user ID (passed from ErrorsClient, not fetched internally)
-    func report(_ error: EncoreError, underlying: Error?, context: ErrorContext, location: String?, sdkVersion: String, userId: String?)
+    /// `details` replaces or extends the error type, message and metadata derived from `error`.
+    func report(_ error: EncoreError, underlying: Error?, context: ErrorContext, location: String?, sdkVersion: String, userId: String?, details: ErrorReportDetails?)
+}
+
+/// What a report carries beyond its `EncoreError`: a wrapper's own error type and message, and extra metadata.
+internal struct ErrorReportDetails: Sendable, Equatable {
+    var errorType: String?
+    var message: String?
+    var metadata: [String: String] = [:]
+
+    /// These details plus the wrapper identity, or nil when there is nothing to add.
+    func withWrapperIdentity() -> ErrorReportDetails? {
+        var merged = self
+        merged.metadata.merge(WrapperIdentity.fields) { own, _ in own }
+        return merged == ErrorReportDetails() ? nil : merged
+    }
 }

@@ -99,6 +99,7 @@ enum SDUICreativeFailureReporter {
 
 /// Loads an image with a synchronous cache probe first, so a cached image
 /// renders on the first frame instead of after a placeholder flash.
+@available(iOS 15.0, *)
 struct CachedAsyncImage<Placeholder: View>: View {
     /// The unresolved URL. The load resolves it to a ladder width.
     let url: URL?
@@ -115,8 +116,14 @@ struct CachedAsyncImage<Placeholder: View>: View {
     /// Invoked when the image does not render. The caller decides what a failed
     /// creative means and how to report it.
     var onLoadFailed: ((SDUIImageLoadFailure) -> Void)? = nil
+    /// Test seam: each phase the slot shows, as it changes.
+    var onPhaseChange: ((Phase) -> Void)? = nil
 
     @State private var image: UIImage?
+    /// The frames of an animated GIF or WebP, decoded after its first frame draws.
+    @State private var animation: SDUIAnimatedFrames?
+    /// The url whose bytes `animation` may come from; a decode for any other url is dropped.
+    @State private var animatingURL: URL?
     /// The load in flight, and the url it is for. Kept so a url change can
     /// cancel it: a late response for the previous url would otherwise render
     /// over the new one.
@@ -128,58 +135,41 @@ struct CachedAsyncImage<Placeholder: View>: View {
     var shimmers: Bool = true
     /// The drawn width the url resolves at. nil is the card width.
     var widthPoints: CGFloat? = nil
+    /// Set, the image stretches to the proposed size with these corners kept; `contentMode` is unused.
+    var capInsets: EdgeInsets? = nil
+    /// Set (in a skin layer), a picture with more pixels draws nothing, read from its header before any decode.
+    var maxPixels: Int? = nil
+    /// The url whose picture is over `maxPixels`; that url draws nothing.
+    @State private var droppedURL: URL?
+    /// The url whose last load failed. It shows the placeholder, not a shimmer, until a retry draws it.
+    @State private var failedURL: URL?
 
-    /// What the slot shows. `absent` never shimmers: nothing will load, so a
-    /// shimmer would read as loading forever. `waiting` is a load without one.
-    enum Phase: Equatable { case loaded, absent, loading, waiting }
+    /// What the slot shows. `absent` and `failed` never shimmer: a shimmer with
+    /// nothing coming reads as loading forever. `waiting` is a load without one.
+    enum Phase: Equatable { case loaded, absent, loading, waiting, failed }
 
-    init(
-        url: URL?,
-        contentMode: ContentMode,
-        @ViewBuilder placeholder: @escaping () -> Placeholder,
-        onLoadedVisible: (() -> Void)? = nil,
-        onLoadFailed: ((SDUIImageLoadFailure) -> Void)? = nil,
-        shimmers: Bool = true,
-        widthPoints: CGFloat? = nil
-    ) {
-        self.url = url
-        self.contentMode = contentMode
-        self.placeholder = placeholder
-        self.onLoadedVisible = onLoadedVisible
-        self.onLoadFailed = onLoadFailed
-        self.shimmers = shimmers
-        self.widthPoints = widthPoints
-        // Seed from the in-memory cache so a recycled carousel card renders its
-        // creative on the first frame instead of flashing the shimmer.
-        let resolved = url.map { SDUIImageLoader.resolve($0, widthPoints: widthPoints) }
-        let seeded = resolved.flatMap(Self.cachedImage(for:))
-        if let resolved, seeded != nil {
-            SDUIImageLoader.recordDraw(resolved, fromCache: true)
-        }
-        _image = State(initialValue: seeded)
-    }
-
-    static func phase(url: URL?, hasImage: Bool, shimmers: Bool = true) -> Phase {
+    static func phase(url: URL?, hasImage: Bool, shimmers: Bool = true, failed: Bool = false) -> Phase {
         if hasImage { return .loaded }
         if url == nil { return .absent }
+        if failed { return .failed }
         return shimmers ? .loading : .waiting
+    }
+
+    @ViewBuilder
+    private func resized(_ image: UIImage) -> some View {
+        if let capInsets {
+            Image(uiImage: image).resizable(capInsets: capInsets.clamped(to: image.size, scale: image.scale), resizingMode: .stretch)
+        } else {
+            Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
+        }
     }
 
     var body: some View {
         Group {
-            switch Self.phase(url: url, hasImage: image != nil, shimmers: shimmers) {
-            case .loaded:
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: contentMode)
-                        .modifier(OptionallyOnVisible(action: onLoadedVisible))
-                }
-            case .absent, .waiting:
-                placeholder()
-            case .loading:
-                placeholder()
-                    .overlay(ShimmerView())
+            if droppedURL != nil, droppedURL == url {
+                Color.clear
+            } else {
+                content
             }
         }
         .onAppear { loadIfNeeded(url) }
@@ -188,8 +178,64 @@ struct CachedAsyncImage<Placeholder: View>: View {
         // old one, which is the desync: the load kept resolving the old offer.
         .onChange(of: url) { newURL in
             image = nil
+            animation = nil
+            animatingURL = nil
+            droppedURL = nil
+            failedURL = nil
             loadIfNeeded(newURL)
         }
+    }
+
+    /// True (and the url marked dropped, with one warning) when the bytes are over `maxPixels`.
+    private func dropsOversized(_ data: Data, for url: URL) -> Bool {
+        guard let maxPixels, let pixels = SheetSkinPresentation.pixelCount(data), pixels > maxPixels else { return false }
+        droppedURL = url
+        SheetSkinPresentation.warnOversizedImage(url)
+        return true
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        // A logo a scene already decoded draws on the first frame (no flash when the pager mounts after the
+        // hand-off). Empty unless a scene primed it, so every other image renders exactly as before.
+        //
+        // A recycled carousel card draws its creative from the decoded memory cache on the first frame too,
+        // instead of flashing the shimmer until `onAppear` probes the caches.
+        let shown = self.image ?? url.flatMap(SDUIImageLoader.primedImage)
+            ?? url.flatMap { memoryImage(for: SDUIImageLoader.resolve($0, widthPoints: widthPoints)) }
+        let phase = Self.phase(url: url, hasImage: shown != nil, shimmers: shimmers,
+                               failed: failedURL == url)
+        Group {
+            switch phase {
+            case .loaded:
+                if let animation, capInsets == nil {
+                    SDUIAnimatedImageView(animation: animation, contentMode: contentMode)
+                        .modifier(OptionallyOnVisible(action: onLoadedVisible))
+                } else if let image = shown {
+                    resized(image)
+                        .modifier(OptionallyOnVisible(action: onLoadedVisible))
+                }
+            case .absent, .failed:
+                placeholder()
+            case .waiting:
+                if let preview = ImageBlurHashes.placeholder(for: url) {
+                    placeholder().overlay(Image(uiImage: preview).resizable())
+                } else {
+                    placeholder()
+                }
+            case .loading:
+                // A served BlurHash draws its blurred preview in place of the shimmer until the image loads.
+                if let preview = ImageBlurHashes.placeholder(for: url) {
+                    // Over the placeholder, so the slot keeps the placeholder's size until the image lands.
+                    placeholder().overlay(Image(uiImage: preview).resizable())
+                } else {
+                    placeholder()
+                        .overlay(ShimmerView())
+                }
+            }
+        }
+        .onAppear { onPhaseChange?(phase) }
+        .onChange(of: phase) { onPhaseChange?($0) }
     }
 
     private func loadIfNeeded(_ url: URL?) {
@@ -200,16 +246,39 @@ struct CachedAsyncImage<Placeholder: View>: View {
             cancelInFlight()
             return
         }
-        guard image == nil else { return }
+        guard image == nil, droppedURL != url else { return }
+
+        // A bundled image (a trigger's background or icon image) draws in place; a missing one
+        // leaves the placeholder, with no load to cancel.
+        if SDUIBundleImage.isBundle(url) {
+            cancelInFlight()
+            // Served data (an offer's logo url) never draws an app image: reported as the network
+            // loader reported it before bundle urls existed, an unsupported url.
+            guard SDUIBundleImage.isHostWritten(url) else {
+                let error = URLError(.unsupportedURL, userInfo: [NSLocalizedDescriptionKey: "unsupported URL", NSURLErrorFailingURLErrorKey: url])
+                failedURL = url
+                onLoadFailed?(.unreachable(error, url))
+                return
+            }
+            image = SDUIBundleImage.image(for: url)
+            if image == nil { failedURL = url }
+            return
+        }
 
         // Synchronous cache probe (decoded memory first, then the SDK's fresh
         // URLCache entry, which `OffersManager` prefetches), so cached images
         // render on the first frame with no placeholder.
         let resolved = SDUIImageLoader.resolve(url, widthPoints: widthPoints)
-        if let uiImage = Self.cachedImage(for: resolved) {
+        let cached = SDUIImageLoader.cachedData(for: resolved)
+        if let cached, dropsOversized(cached, for: url) {
+            cancelInFlight()
+            return
+        }
+        if let uiImage = memoryImage(for: resolved) ?? cached.flatMap(Self.decodeAndRemember(for: resolved)) {
             SDUIImageLoader.recordDraw(resolved, fromCache: true)
             cancelInFlight()
             image = uiImage
+            if let cached { animateIfNeeded(cached, for: url) }
             return
         }
         SDUIImageLoader.recordDraw(resolved, fromCache: false)
@@ -237,20 +306,36 @@ struct CachedAsyncImage<Placeholder: View>: View {
                 let (data, response) = try await SDUIImageLoader.load(resolved)
                 // Superseded. Its bytes are for the previous url.
                 guard !Task.isCancelled else { return }
-                guard let uiImage = UIImage(data: data) else {
+                if dropsOversized(data, for: url) { return }
+                guard let uiImage = SDUIAnimatedImageDecoder.stillImage(data) else {
                     let status = (response as? HTTPURLResponse)?.statusCode
                     let detail = status.map { "HTTP \($0), " } ?? ""
+                    failedURL = url
                     onLoadFailed?(.undecodable(detail: "\(detail)not an image: ", url: url))
                     return
                 }
                 CachedImageMemoryCache.images.setObject(uiImage, forKey: resolved as NSURL)
                 image = uiImage
+                animateIfNeeded(data, for: url)
             } catch {
                 // Cancellation throws here too, and a superseded load is not a
                 // creative fault.
                 guard !Task.isCancelled else { return }
+                failedURL = url
                 onLoadFailed?(.unreachable(error, url))
             }
+        }
+    }
+
+    /// Decodes the frames once per url, off the main thread; the first frame already shows meanwhile.
+    private func animateIfNeeded(_ data: Data, for url: URL) {
+        guard SDUIAnimatedImageDecoder.isAnimatableFormat(data) else { return }
+        animatingURL = url
+        Task { @MainActor in
+            let frames = await SDUIAnimatedImageCache.frames(for: url, data: data)
+            // The view may have moved on to another url while this decoded.
+            guard let frames, animatingURL == url else { return }
+            animation = frames
         }
     }
 
@@ -260,17 +345,20 @@ struct CachedAsyncImage<Placeholder: View>: View {
         loadingURL = nil
     }
 
-    /// `url` is already resolved to its ladder width, so memory and URLCache
-    /// share the key the load stores under.
-    private static func cachedImage(for url: URL) -> UIImage? {
-        if let image = CachedImageMemoryCache.images.object(forKey: url as NSURL) {
+    /// The decoded still `url` drew last, from memory. `url` is already resolved to its ladder width, so
+    /// memory and URLCache share the key the load stores under. A skin layer with `maxPixels` reads only
+    /// bytes, whose header it checks first.
+    private func memoryImage(for url: URL) -> UIImage? {
+        guard maxPixels == nil, !SDUIBundleImage.isBundle(url) else { return nil }
+        return CachedImageMemoryCache.images.object(forKey: url as NSURL)
+    }
+
+    private static func decodeAndRemember(for url: URL) -> (Data) -> UIImage? {
+        { data in
+            guard let image = SDUIAnimatedImageDecoder.stillImage(data) else { return nil }
+            CachedImageMemoryCache.images.setObject(image, forKey: url as NSURL)
             return image
         }
-        guard let data = SDUIImageLoader.cachedData(for: url),
-              let image = UIImage(data: data)
-        else { return nil }
-        CachedImageMemoryCache.images.setObject(image, forKey: url as NSURL)
-        return image
     }
 }
 
@@ -284,6 +372,7 @@ private enum CachedImageMemoryCache {
 /// The picture slot of an offer that has none: its logo centred on a tile, as
 /// web and Android draw it. The tile, not the logo, carries the impression
 /// probe: a logo that fails to load still leaves the ad on screen.
+@available(iOS 15.0, *)
 struct SDUILogoTile: View {
     let logoURL: URL?
     let background: Color
@@ -345,5 +434,22 @@ private struct ShimmerView: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+extension EdgeInsets {
+    /// Caps that leave less than 1 px of `size` to stretch shrink together to leave 1 px (the cross-SDK rule).
+    func clamped(to size: CGSize, scale: CGFloat) -> EdgeInsets {
+        func axis(_ a: CGFloat, _ b: CGFloat, _ points: CGFloat) -> (CGFloat, CGFloat) {
+            let room = max((points * scale).rounded() - 1, 0)
+            // Bounded first, so a huge cap cannot overflow to NaN.
+            let first = min(max(a, 0) * scale, room + 1), second = min(max(b, 0) * scale, room + 1)
+            guard first + second > room else { return (first / scale, second / scale) }
+            let kept = (first * room / (first + second)).rounded(.down)
+            return (kept / scale, (room - kept) / scale)
+        }
+        let (top, bottom) = axis(self.top, self.bottom, size.height)
+        let (leading, trailing) = axis(self.leading, self.trailing, size.width)
+        return EdgeInsets(top: top, leading: leading, bottom: bottom, trailing: trailing)
     }
 }

@@ -13,6 +13,7 @@ internal enum ErrorContext: String, Encodable {
     case apiRequest = "api_request"
     case outbox = "outbox"
     case analytics = "analytics"
+    case wrapper = "wrapper"  // a failure a wrapper SDK caught and passed in
 }
 
 // MARK: - Error Hierarchy

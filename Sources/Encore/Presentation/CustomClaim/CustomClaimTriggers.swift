@@ -45,8 +45,9 @@ internal struct CustomGiftsTrigger: TriggerPlugin {
     var localVariant: TriggerVariant { rules.variant }
     var notShownFields: TriggerEventFields { TriggerEventFields(layout: CustomClaim.layout) }
 
+    /// With `.gifts` nothing it shows reads a completion, so it asks nothing about Yes-ended claims.
     func prepare(_ context: TriggerPrepareContext) async -> TriggerGate<TriggerSheetOffers> {
-        await gifts.prepare(context)
+        await gifts.prepare(context, confirm: AfterComplete(settings: context.settings) != .gifts)
     }
 
     func decode(_ template: CustomClaimLook) -> CustomClaimLook? { template }

@@ -22,7 +22,7 @@ import Foundation
 /// that renaming a case can never silently change what goes over the wire.
 ///
 /// ```swift
-/// Encore.shared.placement("streak_complete")
+/// Encore.placement("streak_complete")
 ///     .useCase(.rewardUsers)
 ///     .headline("That's three days in a row staying informed 🔥")
 ///     .subheadline("Here's a little thank you from us")

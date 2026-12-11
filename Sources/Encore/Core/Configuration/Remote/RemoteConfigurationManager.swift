@@ -143,18 +143,16 @@ class RemoteConfigurationManager {
         return entry.configuration
     }
 
-    /// The latest /config answer's ruled placements. Not persisted: before the
-    /// first answer it is nil, which keys no placement, exactly as today.
-    ///
-    /// Deliberately NOT cleared by `clearCache()`. The server builds the list
-    /// per APP (`enabledRulesFor(appId)`), not per user, so it is just as true
-    /// after a reset; clearing it would send a pinned placement to the shared
-    /// set until the next /config answer.
+
+    /// The latest /config answer's ruled placements; not persisted, so nil before the first answer.
     private let _ruledPlacements = Atomic<RuledPlacements?>(nil)
 
-    /// The label a show under `label` keys the offers cache on, or nil.
+    /// The label a show under `label` keys the offers cache on. Switch off (R28): only a ruled
+    /// placement, as on main. Switch on: every labelled placement (R5/R6).
     func cachePlacement(for label: String?) -> String? {
-        RuledPlacements.cacheLabel(for: label, in: _ruledPlacements.value)
+        ServeSwitches.current.earliestPoint
+            ? PlacementLabel.sanitized(label)
+            : RuledPlacements.cacheLabel(for: label, in: _ruledPlacements.value)
     }
 
     /// Current churn-intervention configuration snapshot (thread-safe read)
@@ -247,6 +245,8 @@ class RemoteConfigurationManager {
     /// Resolves **churn intervention** and caches every use case the app is
     /// enabled for from the same response's prefetch block.
     func fetch(userId: String, sdkVersion: String, language: String?) {
+        // Below the iOS 17 floor no offer can show, so the device gets no /config and no experiment arm.
+        guard Encore.isSupported else { return }
         #if DEBUG
         Self.fetchObserverForTesting?(userId)
         #endif
@@ -422,6 +422,7 @@ class RemoteConfigurationManager {
                         )
                     }
                     self?._ruledPlacements.value = result.ruledPlacements
+                    ServeSwitches.update(result.serveSwitches)
                     Logger.info("✅ [RemoteConfig] Fetched \(useCase.rawValue): variantId=\(result.configuration.ui.variantId ?? "none"), variantName=\(result.configuration.ui.variantName ?? "none"), demoVariant=\(demoVariant ?? "none")")
                     return result.configuration
                 } catch {
@@ -457,13 +458,16 @@ class RemoteConfigurationManager {
               let blob = repository.getLocal(),
               let template = UIConfiguration.parseTemplate(stored.template) else { return nil }
 
-        let ui = UIConfiguration(
+        var ui = UIConfiguration(
             variantId: stored.variantId,
             experimentId: stored.experimentId,
             variantName: stored.variantName,
             values: stored.uiValues,
-            template: template
+            template: template,
+            rawTemplate: stored.template
         )
+        // Offline, a 3D variant this device can't draw still has its served default.
+        ui.fallback = stored.sceneFallback
         return RemoteConfiguration(
             ui: ui,
             entitlements: blob.entitlements,
@@ -514,6 +518,11 @@ class RemoteConfigurationManager {
             // leaves a template without a blob, which rung 2 reads as absent.
             // The blob holds churn intervention only (see `_configs`).
             _ruledPlacements.value = bundle.ruledPlacements
+            ServeSwitches.update(bundle.serveSwitches)
+            // Skin images load now, so the first skinned sheet draws them from cache.
+            for configuration in [bundle.configuration] + Array(bundle.prefetched.values) {
+                SheetSkinPresentation.prefetch(served: configuration.ui.values.skin)
+            }
             repository.saveLocal(bundle.configuration)
             resolved = bundle.configuration
             Logger.info("✅ [RemoteConfig] Fetched: variantId=\(bundle.configuration.ui.variantId ?? "none"), prefetched=\(bundle.prefetched.keys.map(\.rawValue).sorted())")

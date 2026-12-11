@@ -1,6 +1,6 @@
 // "Yes, I finished" reaches the server: POST /transactions/{id}/self-report. The
-// server records the Yes (hiding the offer from this user everywhere) and alone
-// decides whether the app's prize is granted. No answer means no prize.
+// server records the Yes (it hides nothing) and alone decides whether the app's
+// prize is granted. No answer means no prize.
 
 import Foundation
 
@@ -71,7 +71,7 @@ struct SelfReporter: SelfReportSending {
 
     /// The configured SDK's API client and outbox, read at send time.
     static let live = SelfReporter(
-        client: { Encore.shared.services?.oltpClient },
+        client: { Encore.shared.services?.claimClient },
         outbox: { Encore.shared.services?.outbox }
     )
 

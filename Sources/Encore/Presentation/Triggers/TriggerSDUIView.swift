@@ -1,6 +1,7 @@
 // Draws a trigger's look with the same SDUI engine as the offer sheet, inline at the root's
 // frame height: no sheet chrome, no offers. The host keeps every behaviour; this only draws.
 
+import Combine
 import SwiftUI
 import UIKit
 
@@ -20,6 +21,10 @@ internal struct TriggerSDUIInputs: Hashable {
     /// Any part on screen and not under a sheet; loops and marquees pause otherwise.
     var onScreen = true
     var maxFontScale = TriggerLookSource.defaultMaxFontScale
+    /// A locked tap's hint: the engine's `hint` state (busy wins).
+    var hint = false
+    /// The app's host progress, 0...1, for `progress.value.host`; nil reads as 0.
+    var hostProgress: Double? = nil
 
     /// What the engine context is built from; the rest updates it in place.
     var contextKey: ContextKey { ContextKey(values: values, theme: theme) }
@@ -49,6 +54,10 @@ internal struct TriggerSDUITheme: Hashable {
     let secondary: AppearanceHex.RGBA?
     let track: AppearanceHex.RGBA?
     let backgroundEnd: AppearanceHex.RGBA?
+    /// The publisher's chrome, written into the tree before it decodes.
+    let skin: TriggerSkin
+    /// The portal skin for this palette, written into the tagged tree before ``skin``.
+    let portalSkin: TriggerPortalSkin?
 
     init(_ theme: TriggerTheme) {
         background = theme.background
@@ -59,6 +68,8 @@ internal struct TriggerSDUITheme: Hashable {
         secondary = theme.secondary
         track = theme.track
         backgroundEnd = theme.backgroundEnd
+        skin = theme.skin
+        portalSkin = theme.portalSkin
     }
 
     /// Surface is the background and border the accent, as the native looks drew them.
@@ -74,13 +85,53 @@ internal struct TriggerSDUITheme: Hashable {
     }
 }
 
+/// Whether the app is in the background, from UIKit's own notifications, which every host gets.
+@MainActor
+internal final class TriggerAppActivity: ObservableObject {
+    nonisolated(unsafe) let objectWillChange = ObservableObjectPublisher()
+
+    static let shared = TriggerAppActivity()
+
+    @DirectPublished private(set) var inBackground: Bool
+    private let center: NotificationCenter
+    nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+
+    init(center: NotificationCenter = .default, inBackground: Bool = UIApplication.shared.applicationState == .background) {
+        self.center = center
+        _inBackground = DirectPublished(wrappedValue: inBackground)
+        observers = [
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainDelivery.run { self?.update(true) }
+            },
+            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainDelivery.run { self?.update(false) }
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainDelivery.run { self?.update(false) }
+            },
+        ]
+    }
+
+    deinit {
+        observers.forEach(center.removeObserver)
+    }
+
+    /// Only a change redraws the mounted looks: `didBecomeActive` also fires after every interruption.
+    private func update(_ value: Bool) {
+        if inBackground != value { inBackground = value }
+    }
+}
+
 /// A trigger's look, or nothing below iOS 17 (where Encore draws nothing at all).
+@available(iOS 15.0, *)
 internal struct TriggerLookView: View {
     let look: TriggerLook
     let inputs: TriggerSDUIInputs
     let onAction: (SDUIAction) -> Void
 
-    @Environment(\.scenePhase) private var scenePhase
+    /// Not `scenePhase`: outside a SwiftUI `App` scene (every UIKit and bridge mount) it reads
+    /// `.background` for good, which held every entrance at its `from` pose (2.8.0).
+    @ObservedObject private var activity = TriggerAppActivity.shared
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -89,14 +140,16 @@ internal struct TriggerLookView: View {
         }
     }
 
-    private var current: TriggerSDUIInputs { Self.inputs(inputs, colorScheme: colorScheme, scenePhase: scenePhase) }
+    private var current: TriggerSDUIInputs { Self.inputs(inputs, colorScheme: colorScheme, inBackground: activity.inBackground) }
 
-    /// Loops stop in the background as well as off screen; a `system` scheme follows the device.
-    static func inputs(_ inputs: TriggerSDUIInputs, colorScheme: ColorScheme, scenePhase: ScenePhase) -> TriggerSDUIInputs {
+    /// Loops stop in the background as well as off screen; a `system` scheme follows the device;
+    /// the publisher's icon image takes the icon slot.
+    static func inputs(_ inputs: TriggerSDUIInputs, colorScheme: ColorScheme, inBackground: Bool) -> TriggerSDUIInputs {
         var current = inputs
-        current.onScreen = inputs.onScreen && scenePhase != .background
+        current.onScreen = inputs.onScreen && !inBackground
         if let light = inputs.lightTheme, colorScheme == .light { current.theme = light }
         current.lightTheme = nil
+        current.values = current.theme.skin.iconValues(over: inputs.values)
         return current
     }
 
@@ -124,22 +177,31 @@ internal struct TriggerSDUIView: View {
     @State private var appeared = false
 
     var body: some View {
-        let scale = Self.fontScale(dynamicTypeSize, cap: inputs.maxFontScale)
-        if let element = Self.decodeElement(Self.scaledFonts(look.root, by: scale)) {
+        let fixedHeight: CGFloat? = look.aspectRatio == nil ? look.height : nil
+        if let element = Self.element(look, inputs: inputs, scale: Self.fontScale(dynamicTypeSize, cap: inputs.maxFontScale)) {
             TriggerSDUIContextHost(element: element, inputs: inputs, onAction: onAction)
                 .id(inputs.contextKey)
                 // The host takes the container's width and places the look (capped by its root's
                 // maxWidth) at the mount's alignment.
                 .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment.horizontal(app: appDirection, look: lookDirection), vertical: .center))
-                .frame(height: look.height)
+                // An aspect look fills the mount, which sizes it from its width.
+                .frame(height: fixedHeight)
+                .frame(maxHeight: fixedHeight == nil ? .infinity : nil)
                 // The host fades the look in on first appearance; it is not authored.
                 .opacity(appeared ? 1 : 0)
                 .onAppear { withAnimation(.easeOut(duration: 0.2)) { appeared = true } }
         }
     }
 
-    /// The checked tree, decoded by the engine's own decoder (a failure draws nothing; the check
-    /// already refused a tree that does not decode).
+    /// The skinned tree; if the skin makes it undecodable, the served look without the portal skin.
+    static func element(_ look: TriggerLook, inputs: TriggerSDUIInputs, scale: Double,
+                        decode: (JSONValue) -> SDUIElement? = decodeElement) -> SDUIElement? {
+        if let skinned = decode(skinnedRoot(look, inputs: inputs, scale: scale)) { return skinned }
+        inputs.theme.portalSkin?.warnUndecodable()
+        return decode(skinnedRoot(look, inputs: inputs, scale: scale, portal: false))
+    }
+
+    /// The engine's own decoder; nil draws nothing.
     static func decodeElement(_ root: JSONValue) -> SDUIElement? {
         TriggerLookCheck.decodeElement(root)
     }
@@ -152,21 +214,36 @@ internal struct TriggerSDUIView: View {
         return min(scale, cap)
     }
 
+    /// The tree the engine decodes: the portal skin on the tagged look and the tags removed, then fonts at
+    /// the user's text size, then the app's chrome, so app code wins over the portal.
+    static func skinnedRoot(_ look: TriggerLook, inputs: TriggerSDUIInputs, scale: Double, portal usePortal: Bool = true) -> JSONValue {
+        let sized = sizedRoot(look)
+        // The app's icon image (``TriggerSkin/iconValues(over:)``) wins over the portal's icon picture and Lottie.
+        let appIcon = inputs.theme.skin.iconImage != nil && inputs.values["icon"] != TriggerIcon.none.rawValue
+        let skin = usePortal ? inputs.theme.portalSkin : nil
+        let portal = skin?.apply(to: sized, appIcon: appIcon) ?? TriggerSkinRules.withoutComponentTags(sized)
+        return inputs.theme.skin.apply(to: scaledFonts(portal, by: scale))
+    }
+
+    /// The served root, except that an aspect look's root fills the mount's height instead of its
+    /// own fixed one (which is only the height until a width is known).
+    static func sizedRoot(_ look: TriggerLook) -> JSONValue {
+        guard look.aspectRatio != nil, case .object(var wrapper) = look.root, wrapper.count == 1, let (name, body) = wrapper.first,
+              case .object(var element) = body, case .object(var style)? = element["style"],
+              case .object(var frame)? = style["frame"] else { return look.root }
+        frame["height"] = nil
+        frame["maxHeight"] = .string("infinity")
+        style["frame"] = .object(frame)
+        element["style"] = .object(style)
+        wrapper[name] = .object(element)
+        return .object(wrapper)
+    }
+
     /// Every `font.size` in the tree times `scale`.
     static func scaledFonts(_ value: JSONValue, by scale: Double) -> JSONValue {
         guard scale != 1 else { return value }
-        switch value {
-        case .object(let fields):
-            var scaled = fields.mapValues { scaledFonts($0, by: scale) }
-            if case .object(var font)? = fields["font"], case .number(let size)? = font["size"] {
-                font["size"] = .number(size * scale)
-                scaled["font"] = .object(font.mapValues { scaledFonts($0, by: scale) })
-            }
-            return .object(scaled)
-        case .array(let items):
-            return .array(items.map { scaledFonts($0, by: scale) })
-        default:
-            return value
+        return TriggerSkin.rewritingFonts(value, glyphs: true) { font in
+            if case .number(let size)? = font["size"] { font["size"] = .number(size * scale) }
         }
     }
 
@@ -186,7 +263,8 @@ internal struct TriggerSDUIView: View {
     static func update(_ context: SDUIContext, with inputs: TriggerSDUIInputs) {
         if context.triggerTimes != inputs.times { context.triggerTimes = inputs.times }
         if context.hostLists != inputs.lists { context.hostLists = inputs.lists }
-        let state = inputs.busy ? "busy" : "idle"
+        if context.hostProgress != inputs.hostProgress { context.hostProgress = inputs.hostProgress }
+        let state = inputs.busy ? "busy" : inputs.hint ? "hint" : "idle"
         if context.currentState != state { context.currentState = state }
         // Motion runs through a tap: busy drives the busy styling only. It pauses off screen (a
         // sheet over the trigger counts) and in the background (vocab-contract §2.6).

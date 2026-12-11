@@ -23,6 +23,9 @@ internal final class ServiceContainer: @unchecked Sendable {
     let outbox: OutboxManager
     /// The encore-api client, for the few calls made outside a repository.
     let oltpClient: HTTPClientProtocol
+    /// The open sheet's claim calls (transactions, verification, the self-report answer): the one client that still
+    /// sends while `isEnabled` is false, and only while that sheet is open. Everything else uses `oltpClient`.
+    let claimClient: HTTPClientProtocol
     // Note: AppLifecycle is process-scoped (static on Encore, not here)
     
     // MARK: - Domain Services (Configuration-Scoped)
@@ -45,11 +48,20 @@ internal final class ServiceContainer: @unchecked Sendable {
     
     // MARK: - IAP Infrastructure (Configuration-Scoped)
     /// Transaction observer for NCL identity mapping — reconciles Transaction.all with iap_links
-    var iapObserver: IAPTransactionObserver?
+    @available(iOS 15.0, *)
+    var iapObserver: IAPTransactionObserver? {
+        get { erasedIAPObserver as? IAPTransactionObserver }
+        set { erasedIAPObserver = newValue }
+    }
+    /// Untyped because a stored property cannot be limited to iOS 15.
+    private var erasedIAPObserver: AnyObject?
     /// Re-polls persisted strict-unlock transactions on launch/foreground and
     /// surfaces late verification through `Encore.shared.outcomes`.
     /// Started from `Encore.configure()` (needs the main actor).
     let strictUnlockReconciler: StrictUnlockReconciler
+    let dailyActive: DailyActiveHeartbeat
+    /// `Encore.start(_:)` ran for this container. configure() while the SDK is off leaves it for the first turn-on.
+    var hasStarted = false
     
     init(configuration: Configuration) {
         self.configuration = configuration
@@ -61,7 +73,10 @@ internal final class ServiceContainer: @unchecked Sendable {
         // can serve localized copy. Hosts that override it call `Encore.setLanguage(_:)`; the backend
         // prefers that explicit language over the header.
         let acceptLanguage = LocaleHeader.preferredAcceptLanguage()
-        let olapHttpClient = HTTPClient(baseURL: env.analyticsBaseURL, headers: ["X-Analytics-Key": configuration.apiKey, "X-Platform": "ios"])
+        let olapHttpClient: HTTPClientProtocol = SwitchedHTTPClient(
+            base: HTTPClient(baseURL: env.analyticsBaseURL, headers: ["X-Analytics-Key": configuration.apiKey, "X-Platform": "ios"]),
+            allowsOpenSheet: false // events never pass, not even an open sheet's
+        )
         var oltpHeaders: [String: String] = ["X-API-Key": configuration.apiKey, "X-Platform": "ios"]
         if let acceptLanguage { oltpHeaders["Accept-Language"] = acceptLanguage }
         var oltpHttpClient: HTTPClientProtocol = HTTPClient(baseURL: env.apiBaseURL, headers: oltpHeaders)
@@ -70,6 +85,8 @@ internal final class ServiceContainer: @unchecked Sendable {
             oltpHttpClient = MockHTTPClient(scenario: scenario)
         }
         #endif
+        let claimHttpClient: HTTPClientProtocol = SwitchedHTTPClient(base: oltpHttpClient, allowsOpenSheet: true)
+        oltpHttpClient = SwitchedHTTPClient(base: oltpHttpClient)
         
         let storage = UserDefaultsStore()
         self.errors = ErrorsClient(providers: env.errorProviders(httpClient: oltpHttpClient), sdkVersion: Encore.sdkVersion)
@@ -81,17 +98,18 @@ internal final class ServiceContainer: @unchecked Sendable {
         )
         self.outbox = OutboxManager(oltpClient: oltpHttpClient, olapClient: olapHttpClient)
         self.oltpClient = oltpHttpClient
+        self.claimClient = claimHttpClient
         
         // Data Repositories
         let offersRepository = OffersRepository(client: oltpHttpClient)
         let entitlementsRepository = EntitlementsRepository(client: oltpHttpClient, storage: storage)
         let userRepository = UserRepository(storage: storage, outbox: self.outbox)
-        let transactionsRepository = TransactionsRepository(client: oltpHttpClient)
+        let transactionsRepository = TransactionsRepository(client: claimHttpClient)
         let experimentRepository = ExperimentRepository(storage: storage)
         
         // Domain Services (Configuration-Scoped)
         // UserManager must be initialized first (ensures userId exists)
-        let userManager = UserManager(repository: userRepository)
+        let userManager = UserManager(repository: userRepository, transactionLinking: configuration.transactionLinking)
         userManager.configure()
         self.user = userManager
 
@@ -128,14 +146,23 @@ internal final class ServiceContainer: @unchecked Sendable {
         // IAP Transaction Observer - reconciles Transaction.all with iap_links for NCL.
         // Runs for BOTH cohorts (control users purchase organically) unless the host opted out.
         if configuration.transactionLinking {
-            let observer = IAPTransactionObserver(outbox: self.outbox)
-            observer.start()
-            self.iapObserver = observer
+            // Below iOS 15 there is no StoreKit 2 to read, and no sheet to link a purchase to.
+            if #available(iOS 15.0, *) {
+                let observer = IAPTransactionObserver(outbox: self.outbox)
+                observer.start()
+                self.erasedIAPObserver = observer
+            }
         } else {
             Logger.info(.iap, "Transaction linking disabled by Options — no iap-links will be sent")
         }
 
-        self.strictUnlockReconciler = StrictUnlockReconciler(storage: storage)
+        self.strictUnlockReconciler = StrictUnlockReconciler(storage: storage) { [userManager] in userManager.currentUserId }
+        self.dailyActive = DailyActiveHeartbeat(
+            storage: storage,
+            userId: { [userManager] in userManager.currentUserId },
+            // Off: not sent and not recorded as sent, so turning back on the same day still sends it.
+            send: { [outbox] in SDKSwitch.isOn && outbox.enqueue(.dailyActive($0, distinctId: $1)) }
+        )
 
         Logger.info("Initialized: \(env)")
     }

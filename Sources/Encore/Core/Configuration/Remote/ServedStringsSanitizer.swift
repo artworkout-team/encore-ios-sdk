@@ -1,12 +1,12 @@
 // Sources/Encore/Core/Configuration/Remote/ServedStringsSanitizer.swift
 //
-// `/config` decodes strictly, except for the served SDK string maps: one bad
-// `strings` or `plurals` entry must cost that entry, never the whole config.
+// `/config` decodes strictly, except for the served SDK string maps and the skin: one bad
+// `strings` or `plurals` entry, or a `skin` that is not an object, costs only itself.
 
 import Foundation
 
 /// Retries a failed `ui` / `values` decode with malformed `strings` and
-/// `plurals` entries removed. Any other contract violation still throws.
+/// `plurals` entries and a non-object `skin` removed. Any other contract violation still throws.
 enum ServedStringsSanitizer {
 
     /// Decodes `type` at `key`; on failure, drops bad string-map entries under
@@ -23,7 +23,7 @@ enum ServedStringsSanitizer {
             let raw = try container.decode(JSONValue.self, forKey: key)
             let (cleaned, dropped) = sanitize(raw, at: valuesPath)
             guard dropped > 0 else { throw error }
-            Logger.warn(.configuration, "Dropped \(dropped) malformed served SDK string(s)")
+            Logger.warn(.configuration, "Dropped \(dropped) malformed served value(s) (SDK strings or skin)")
             return try JSONDecoder().decode(type, from: JSONEncoder().encode(cleaned))
         }
     }
@@ -65,6 +65,15 @@ enum ServedStringsSanitizer {
             break
         default:
             values["plurals"] = nil
+            dropped += 1
+        }
+
+        // The skin is read leniently later; only a non-object would fail the generated decode.
+        switch values["skin"] {
+        case .object?, .null?, nil:
+            break
+        default:
+            values["skin"] = nil
             dropped += 1
         }
         return (.object(values), dropped)

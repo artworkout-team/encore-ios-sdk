@@ -65,6 +65,16 @@ public struct EncoreTrigger: View {
     private let registry: () -> TriggerRegistry
     /// The app's slot text, set with ``headline(_:)``, ``subheadline(_:)`` and ``cta(_:)``.
     private var texts: [TriggerTextSlot: String] = [:]
+    /// The app's sheet copy, set with ``sheetHeadline(_:)`` and ``sheetSubheadline(_:)``.
+    private var sheetText = TriggerSheetText()
+    /// GiftsButton's host state and showing callback, set by ``GiftsButton``.
+    private var hostState: GiftsButtonHostState?
+    private var moment: Moment?
+    /// A moment set with `.moment(_:)` around this trigger; its own ``moment(_:)`` wins.
+    @Environment(\.encoreMoment) private var environmentMoment
+    private var onShowingChange: ((Bool) -> Void)?
+    /// The last showing reported, kept across a restart of the mount so a report is only ever a change.
+    @State private var showing = TriggerShowingRecord()
 
     /// - Parameters:
     ///   - id: The trigger id, e.g. `"giftsButton"`.
@@ -72,7 +82,8 @@ public struct EncoreTrigger: View {
     ///   - useCase: The moment it serves: the sheet it opens and its experiments. Churn renders nothing.
     ///   - autoOpen: `.off` forbids a look that opens the sheet by itself (GiftsButton only); nil lets Encore decide.
     ///   - icon: The icon its look draws: the gift (default), your app's icon, or none.
-    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults.
+    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults. The sheet it
+    ///     opens takes only the accent and its ink.
     ///   - publisherReward: Your prize, passed to any sheet the trigger opens, as `placement(_:).publisherReward(_:)`.
     ///   - onResult: Called once per sheet the trigger opens, after it closes, with what `show()` returns.
     ///   - values: Your values for the look to show, e.g. `["minutes": "60"]` for a look that says
@@ -102,7 +113,8 @@ public struct EncoreTrigger: View {
     ///   - layout: Pins one look (demos and tests). Apps never pin: Encore picks looks per placement.
     ///   - autoOpen: `.off` forbids a look that opens the sheet by itself (GiftsButton only); nil lets Encore decide.
     ///   - icon: The icon its look draws: the gift (default), your app's icon, or none.
-    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults.
+    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults. The sheet it
+    ///     opens takes only the accent and its ink.
     ///   - publisherReward: Your prize, passed to any sheet the trigger opens, as `placement(_:).publisherReward(_:)`.
     ///   - onResult: Called once per sheet the trigger opens, after it closes, with what `show()` returns.
     ///   - values: Your values for the look to show, e.g. `["minutes": "60"]` for a look that says
@@ -154,12 +166,21 @@ public struct EncoreTrigger: View {
     }
 
     public var body: some View {
-        TriggerMount(
-            id: id, placement: placement, settings: settings, appearance: appearance, publisherReward: publisherReward, onResult: onResult,
-            values: values, texts: texts, alignment: alignment, registry: registry
-        )
-            // A new id, placement or setting is a new trigger: start over.
-            .id(TriggerMountKey(id: id, placement: placement, settings: settings))
+        // Below iOS 15 there is no trigger at all: nothing is drawn and nothing is fetched.
+        if #available(iOS 15.0, *) {
+            TriggerMount(
+                id: id, placement: placement, settings: settings, appearance: appearance, publisherReward: publisherReward, onResult: onResult,
+                values: values, texts: texts, sheetText: sheetText, alignment: alignment, hostState: hostState, moment: moment ?? environmentMoment,
+                onShowing: { [showing, onShowingChange] in showing.report($0, to: onShowingChange) },
+                registry: registry
+            )
+                // A new id, placement or setting is a new trigger: start over.
+                .id(TriggerMountKey(id: id, placement: placement, settings: settings))
+        } else {
+            // Zero height, like an empty mount, and answers "not showing" as iOS 15 and 16 do.
+            Color.clear.frame(height: 0)
+                .onAppear { [showing, onShowingChange] in showing.report(false, to: onShowingChange) }
+        }
     }
 }
 
@@ -182,6 +203,55 @@ extension EncoreTrigger {
         copy.texts[slot] = text
         return copy
     }
+
+    /// The headline of the sheet a tap opens, as `placement(_:).headline(_:)`; nil or blank keeps the
+    /// sheet's own. Checked like ``headline(_:)``, which styles only the trigger and never reaches the sheet.
+    public func sheetHeadline(_ text: String?) -> Self {
+        var copy = self
+        copy.sheetText.headline = text
+        return copy
+    }
+
+    /// The subheadline of the sheet a tap opens; as ``sheetHeadline(_:)``.
+    public func sheetSubheadline(_ text: String?) -> Self {
+        var copy = self
+        copy.sheetText.subheadline = text
+        return copy
+    }
+
+    /// Why your app shows the trigger now, such as `.streak(3)`.
+    /// It goes on the show event and on the next search this placement makes; while the launch list is fresh, that list still backs the sheet.
+    public func moment(_ moment: Moment?) -> Self {
+        var copy = self
+        copy.moment = moment
+        return copy
+    }
+
+    /// GiftsButton's host state; a change redraws in place.
+    func hostState(_ state: GiftsButtonHostState?) -> Self {
+        var copy = self
+        copy.hostState = state
+        return copy
+    }
+
+    /// Called with whether a look is drawn, on change, once the host has answered.
+    func onShowingChange(_ action: ((Bool) -> Void)?) -> Self {
+        var copy = self
+        copy.onShowingChange = action
+        return copy
+    }
+}
+
+/// The last showing a mount reported, so each report is a change.
+@MainActor
+internal final class TriggerShowingRecord {
+    private var last: Bool?
+
+    func report(_ showing: Bool, to action: ((Bool) -> Void)?) {
+        guard showing != last else { return }
+        last = showing
+        action?(showing)
+    }
 }
 
 private struct TriggerMountKey: Hashable {
@@ -193,16 +263,21 @@ private struct TriggerMountKey: Hashable {
 /// Owns the host for the lifetime of one mount.
 @MainActor
 private final class TriggerHostBox: ObservableObject {
+    /// Declared, so the default getter never reflects over this class's fields.
+    nonisolated(unsafe) let objectWillChange = ObservableObjectPublisher()
+
     let host: TriggerHosting?
 
     init(host: TriggerHosting?) { self.host = host }
 }
 
+@available(iOS 15.0, *)
 @MainActor
 private struct TriggerMount: View {
     @StateObject private var box: TriggerHostBox
-    @State private var height: CGFloat = 0
-    @State private var maxWidth: CGFloat?
+    @State private var size = TriggerSize(height: 0, maxWidth: nil)
+    /// The mount's width, measured only for an aspect look (its height follows it).
+    @State private var width: CGFloat?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.layoutDirection) private var layoutDirection
@@ -212,32 +287,44 @@ private struct TriggerMount: View {
     private let onResult: ((PresentationResult) -> Void)?
     private let values: [String: String]
     private let texts: [TriggerTextSlot: String]
+    private let sheetText: TriggerSheetText
     private let alignment: EncoreAlignment
+    private let hostState: GiftsButtonHostState?
+    private let moment: Moment?
+    private let onShowing: (Bool) -> Void
 
     init(
         id: String, placement: String, settings: TriggerMountSettings, appearance: AppearanceConfig?,
         publisherReward: PublisherReward?, onResult: ((PresentationResult) -> Void)?, values: [String: String],
-        texts: [TriggerTextSlot: String], alignment: EncoreAlignment, registry: @escaping () -> TriggerRegistry
+        texts: [TriggerTextSlot: String], sheetText: TriggerSheetText, alignment: EncoreAlignment,
+        hostState: GiftsButtonHostState?, moment: Moment? = nil, onShowing: @escaping (Bool) -> Void,
+        registry: @escaping () -> TriggerRegistry
     ) {
         _box = StateObject(wrappedValue: {
             let host = registry().host(id: id, placement: placement, settings: settings, appearance: appearance)
             // Before the first gate, so the first draw already has them.
             host?.setValues(values)
             host?.setTexts(texts)
+            host?.setHostState(hostState)
+            host?.setMoment(moment)
             return TriggerHostBox(host: host)
         }())
+        self.hostState = hostState
+        self.moment = moment
+        self.onShowing = onShowing
         self.appearance = appearance
         self.publisherReward = publisherReward
         self.onResult = onResult
         self.values = values
         self.texts = texts
+        self.sheetText = sheetText
         self.alignment = alignment
     }
 
     var body: some View {
         if let host = box.host {
             // Read when a sheet opens, so the latest values always apply; neither redraws anything.
-            let _ = { host.publisherReward = publisherReward; host.onResult = onResult }()
+            let _ = { host.publisherReward = publisherReward; host.sheetText = sheetText; host.onResult = onResult }()
             // The look lives in a UIKit view the size of the mount, as in EncoreTriggerView: UIKit
             // never delivers a touch outside a view's bounds, so no tap outside the mount ever
             // reaches the look (offsets, the pulse ring), while its drawing may still overflow.
@@ -250,16 +337,33 @@ private struct TriggerMount: View {
                     .environment(\.encoreTriggerAlignment, alignment)
                     .ignoresSafeArea()
             ))
-            .frame(height: height)
+            .frame(height: size.drawnHeight(width: width))
             // Sized to an ideal-width proposal (fixedSize, a stack sizing to ideal) at its look's
             // cap rather than collapsing; otherwise it takes the container's width.
-            .frame(idealWidth: maxWidth)
-            .onReceive(host.heightPublisher) { height = $0 }
-            .onReceive(host.maxWidthPublisher) { maxWidth = $0 }
+            .frame(idealWidth: size.maxWidth)
+            .background(GeometryReader { proxy in
+                Color.clear
+                    .onAppear { measure(proxy.size.width) }
+                    .onChange(of: proxy.size.width) { measure($0) }
+                    .onChange(of: size.aspectRatio) { _ in measure(proxy.size.width) }
+            })
+            .onReceive(host.sizePublisher) { size = $0 }
+            .onReceive(host.showingPublisher) { onShowing($0) }
             .onChange(of: appearance) { host.setAppearance($0) }
             .onChange(of: values) { host.setValues($0) }
             .onChange(of: texts) { host.setTexts($0) }
+            .onChange(of: hostState) { host.setHostState($0) }
+            .onChange(of: moment) { host.setMoment($0) }
         }
+    }
+}
+
+@available(iOS 15.0, *)
+extension TriggerMount {
+    /// Keeps the width only while an aspect look needs it, so a fixed look never redraws for it.
+    fileprivate func measure(_ next: CGFloat) {
+        let wanted: CGFloat? = size.aspectRatio == nil || next <= 0 ? nil : next
+        if wanted != width { width = wanted }
     }
 }
 
@@ -297,9 +401,26 @@ public class EncoreTriggerView: UIView {
     private let registry: TriggerRegistry?
     private var host: TriggerHosting?
     private let hosting = UIHostingController(rootView: AnyView(EmptyView()))
-    private var height: CGFloat = 0
-    private var maxWidth: CGFloat?
+    private var size = TriggerSize(height: 0, maxWidth: nil)
+    /// The width an aspect look's height was last computed for.
+    private var sizedWidth: CGFloat?
     private var cancellable: AnyCancellable?
+    private var showingCancellable: AnyCancellable?
+    private var lastShowing: Bool?
+
+    /// GiftsButton's host state (``GiftsButtonView/hostState``); setting it redraws in place.
+    internal var mountHostState: GiftsButtonHostState? {
+        didSet { if mountHostState != oldValue { host?.setHostState(mountHostState) } }
+    }
+
+    /// Why your app shows this view now, such as `.streak(3)`; settable any time.
+    /// It goes on the show event and on the next search this placement makes; while the launch list is fresh, that list still backs the sheet.
+    public var moment: Moment? {
+        didSet { if moment != oldValue { host?.setMoment(moment) } }
+    }
+
+    /// GiftsButton's showing callback (``GiftsButtonView/onShowingChange``).
+    internal var mountShowingChange: ((Bool) -> Void)?
 
     /// Brand colours; setting it restyles the trigger in place.
     public var appearance: AppearanceConfig? {
@@ -368,6 +489,21 @@ public class EncoreTriggerView: UIView {
         didSet { if cta != oldValue { host?.setTexts(texts) } }
     }
 
+    /// The headline of the sheet a tap opens, as `placement(_:).headline(_:)`; nil or blank keeps the
+    /// sheet's own. Checked like ``headline``, which styles only the trigger and never reaches the sheet.
+    public var sheetHeadline: String? {
+        didSet { host?.sheetText = sheetText }
+    }
+
+    /// The subheadline of the sheet a tap opens; as ``sheetHeadline``.
+    public var sheetSubheadline: String? {
+        didSet { host?.sheetText = sheetText }
+    }
+
+    private var sheetText: TriggerSheetText {
+        TriggerSheetText(headline: sheetHeadline, subheadline: sheetSubheadline)
+    }
+
     /// The three slots as the host takes them.
     private var texts: [TriggerTextSlot: String] {
         var texts: [TriggerTextSlot: String] = [:]
@@ -412,7 +548,8 @@ public class EncoreTriggerView: UIView {
     ///   - useCase: The moment it serves: the sheet it opens and its experiments. Churn renders nothing.
     ///   - autoOpen: `.off` forbids a look that opens the sheet by itself (GiftsButton only); nil lets Encore decide.
     ///   - icon: The icon its look draws: the gift (default), your app's icon, or none.
-    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults.
+    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults. The sheet it
+    ///     opens takes only the accent and its ink.
     ///   - values: Your values for the look to show; also settable later (see ``values``).
     ///   - alignment: Where the look sits in a wider view; also settable later (see ``alignment``).
     public convenience init(
@@ -435,7 +572,8 @@ public class EncoreTriggerView: UIView {
     ///   - layout: Pins one look (demos and tests). Apps never pin: Encore picks looks per placement.
     ///   - autoOpen: `.off` forbids a look that opens the sheet by itself (GiftsButton only); nil lets Encore decide.
     ///   - icon: The icon its look draws: the gift (default), your app's icon, or none.
-    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults.
+    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults. The sheet it
+    ///     opens takes only the accent and its ink.
     ///   - values: Your values for the look to show; also settable later (see ``values``).
     ///   - alignment: Where the look sits in a wider view; also settable later (see ``alignment``).
     @_spi(EncoreDemo) public convenience init(
@@ -492,7 +630,7 @@ public class EncoreTriggerView: UIView {
     }
 
     /// Whether the trigger is on show.
-    internal var isShowingTrigger: Bool { height > 0 }
+    internal var isShowingTrigger: Bool { size.height > 0 }
 
     public override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -502,13 +640,23 @@ public class EncoreTriggerView: UIView {
 
     /// The trigger's height; its width is the look's cap when it has one (none otherwise), so a
     /// compressed fitting size or an unpinned width never collapses it.
+    /// An aspect look's height follows this view's width (its root height until it has one).
     public override var intrinsicContentSize: CGSize {
-        CGSize(width: maxWidth ?? UIView.noIntrinsicMetric, height: height)
+        CGSize(width: size.maxWidth ?? UIView.noIntrinsicMetric, height: size.drawnHeight(width: bounds.width))
     }
 
     /// At most the width offered, and at most the look's cap.
-    public override func sizeThatFits(_ size: CGSize) -> CGSize {
-        CGSize(width: min(size.width, maxWidth ?? size.width), height: height)
+    public override func sizeThatFits(_ offered: CGSize) -> CGSize {
+        let width = min(offered.width, size.maxWidth ?? offered.width)
+        return CGSize(width: width, height: size.drawnHeight(width: width))
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        // A new width is a new height for an aspect look.
+        guard size.aspectRatio != nil, bounds.width > 0, bounds.width != sizedWidth else { return }
+        sizedWidth = bounds.width
+        invalidateIntrinsicContentSize()
     }
 
     public override func invalidateIntrinsicContentSize() {
@@ -517,6 +665,12 @@ public class EncoreTriggerView: UIView {
     }
 
     private func rebuild() {
+        // Below iOS 15 no host is made: the view stays empty at zero height and answers "not
+        // showing" on the next turn, so a callback set after init still hears it.
+        guard #available(iOS 15.0, *) else {
+            DispatchQueue.main.async { [weak self] in self?.reportShowing(false) }
+            return
+        }
         guard let triggerId, let registry else { return }
         attach(registry.host(id: triggerId, placement: placement, settings: settings, appearance: appearance))
     }
@@ -525,27 +679,38 @@ public class EncoreTriggerView: UIView {
         host?.stop()
         host = next
         next?.publisherReward = publisherReward
+        next?.sheetText = sheetText
         next?.onResult = onResult
         next?.setValues(values)
         next?.setTexts(texts)
+        next?.setHostState(mountHostState)
+        next?.setMoment(moment)
         hosting.rootView = makeRootView()
         cancellable = nil
         setSize(TriggerSize(height: 0, maxWidth: nil))
         cancellable = next?.sizePublisher.sink { [weak self] in self?.setSize($0) }
+        showingCancellable = next?.showingPublisher.sink { [weak self] in self?.reportShowing($0) }
+    }
+
+    /// Each change once, kept across a rebuild.
+    private func reportShowing(_ showing: Bool) {
+        guard showing != lastShowing else { return }
+        lastShowing = showing
+        mountShowingChange?(showing)
     }
 
     /// The trigger fills this view's fixed-height box; the window's safe area must not
     /// push it down inside the box (a view under the status bar would clip it).
     private func makeRootView() -> AnyView {
-        guard let host else { return AnyView(EmptyView()) }
+        guard #available(iOS 15.0, *), let host else { return AnyView(EmptyView()) }
         return AnyView(host.makeView().environment(\.encoreTriggerAlignment, alignment).ignoresSafeArea())
     }
 
     /// One invalidation per change of either.
     private func setSize(_ next: TriggerSize) {
-        guard next.height != height || next.maxWidth != maxWidth else { return }
-        height = next.height
-        maxWidth = next.maxWidth
+        guard next != size else { return }
+        size = next
+        sizedWidth = next.aspectRatio == nil ? nil : bounds.width
         invalidateIntrinsicContentSize()
     }
 

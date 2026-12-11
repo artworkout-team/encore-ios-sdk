@@ -5,6 +5,7 @@
 //  SDUI styling types - colors, fonts, padding, frame, shadows
 //
 
+import CoreText
 import SwiftUI
 
 // MARK: - Color System
@@ -40,23 +41,8 @@ enum SDUISemanticColor: String, Decodable {
     }
 }
 
-/// Color definition for SDUI styles. Supports three resolution strategies:
-///
-/// - `.hex(String)` — literal hex value. Escape hatch for one-off colors.
-/// - `.semantic(SDUISemanticColor)` — Apple's UIColor semantics (`.label`,
-///   `.secondarySystemFill`, etc.). Adapt automatically to light/dark and
-///   accessibility settings.
-/// - `.appearance(SDUIAppearanceColor)` — Encore theme tokens, resolved against the active
-///   `Appearance` (see `Appearance.swift`). Prefer these over `.hex(_)` for brand colours.
-/// - `.binding(key:fallback:)` — resolves a hex string from the render
-///   context's values dictionary at render time (e.g.
-///   `selectedOfferDominantColor`, `offerDominantColor`). When the key is
-///   missing or empty, falls back to `fallback` (another `SDUIColor`) or
-///   `.clear`. Bindings require the values-aware resolver
-///   (`resolved(in:values:)` / `SDUIContext.resolveColor`).
-///
-/// Any color form may carry post-resolution `transforms` (`opacity`,
-/// `lighten`, `darken`), authored as sibling keys in the same JSON object.
+/// A variant colour: a hex, an Apple semantic, an `Appearance` token, or a values `binding` with a fallback.
+/// Any form may carry `opacity`/`lighten`/`darken` transforms as sibling keys.
 struct SDUIColor {
     /// Optional post-resolution transforms. Applied in order: lighten/darken
     /// (mix toward white/black), then opacity. Authored as sibling keys on the
@@ -93,10 +79,7 @@ struct SDUIColor {
         SDUIColor(base: .binding(key: key, fallback: fallback))
     }
 
-    /// Resolves the color against an `Appearance` (no values dictionary).
-    /// Bindings have no source here and fall back to their `fallback` (or
-    /// `.clear`). Call `resolved(in:values:)` from imperative renderer sites
-    /// that have access to `SDUIContext.values` for data-bound colors.
+    /// Resolves against `appearance` with no values, so a binding takes its fallback (or `.clear`).
     func resolved(in appearance: Appearance) -> Color {
         resolved(in: appearance, values: nil)
     }
@@ -109,6 +92,21 @@ struct SDUIColor {
         // colour the publisher set.
         if case .appearance(let token) = base, appearance.isPublisherSet(token) { transforms.opacity = nil }
         return Self.applyTransforms(transforms, to: baseColor(in: appearance, values: values))
+    }
+
+    /// `resolved(in:values:)` for a colour drawn as text: an `.accent` base takes the appearance's `accentText`,
+    /// including one reached through an unbound `binding`'s fallback.
+    func resolvedAsText(in appearance: Appearance, values: [String: String]?) -> Color {
+        switch base {
+        case .appearance(.accent):
+            guard let accentText = appearance.accentText else { break }
+            return Self.applyTransforms(transforms, to: accentText)
+        case .binding(let key, let fallback?) where (values?[key] ?? "").isEmpty:
+            return Self.applyTransforms(transforms, to: fallback.resolvedAsText(in: appearance, values: values))
+        default:
+            break
+        }
+        return resolved(in: appearance, values: values)
     }
 
     private func baseColor(in appearance: Appearance, values: [String: String]?) -> Color {
@@ -194,16 +192,25 @@ extension SDUIColor: Decodable {
 // MARK: - Typography
 
 extension SDUIFont {
-    private enum CodingKeys: String, CodingKey { case size, weight, monospacedDigits, tracking }
+    private enum CodingKeys: String, CodingKey { case size, weight, monospacedDigits, tracking, family }
 
-    /// `weight` may be left out (regular), as the shared range table's cases write a font.
+    /// `weight` may be left out (regular), as the shared range table's cases write a font. `family` reads
+    /// in a trigger mount, where the host writes it; a sheet reads the skin's role marker (`encore:body`),
+    /// resolved to the app family the decode carries, or a hosted `asset:<id>`, resolved in the variant's fonts.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let triggerMount = decoder.isTriggerMount
+        let family = try? container.decodeIfPresent(String.self, forKey: .family)
+        let assetId = family.flatMap(SDUIAssetFonts.id(of:))
         self.init(
             size: try container.decode(CGFloat.self, forKey: .size),
             weight: try container.decodeIfPresent(SDUIFontWeight.self, forKey: .weight) ?? .regular,
             monospacedDigits: try container.decodeIfPresent(Bool.self, forKey: .monospacedDigits),
-            tracking: try container.decodeIfPresent(CGFloat.self, forKey: .tracking)
+            tracking: try container.decodeIfPresent(CGFloat.self, forKey: .tracking),
+            // A trigger never loads a hosted font: `asset:` there draws the system font.
+            family: triggerMount ? (assetId == nil ? try container.decodeIfPresent(String.self, forKey: .family) : nil)
+                : family.flatMap { SheetFontRoles.isMarker($0) ? SheetFontRoles.family(for: $0, in: decoder.sheetFontRoles) : nil },
+            asset: triggerMount ? nil : assetId.map { SDUIAssetFontScope.current?.resolve($0) ?? SDUIAssetFontRef(id: $0, sha256: nil) }
         )
     }
 }
@@ -253,9 +260,80 @@ struct SDUIFont: Decodable, Equatable {
     /// rather than a font attribute — see `Text.applySDUIFont(_:)`, which is the
     /// only correct way to apply this pair together.
     var tracking: CGFloat?
+    /// A font the app registered: set by the trigger host, or a sheet's app family for its skin role marker.
+    var family: String?
+    /// A sheet's hosted `asset:` face (amendment 5); drawn only once its gate built it, else the fallback face.
+    var asset: SDUIAssetFontRef?
 
+    /// The system font, or the custom face as `uiFont()` resolves it, so drawing and measuring
+    /// share one face and a custom face never scales with Dynamic Type on its own.
     var font: Font {
-        .system(size: size, weight: weight.fontWeight)
+        guard family != nil || asset != nil else { return .system(size: size, weight: weight.fontWeight) }
+        return Font(uiFont())
+    }
+
+    /// The UIKit font with the same face, for metrics (SwiftUI exposes none). A custom family's
+    /// nearest face to the weight; a one-face family draws that face at every weight. A hosted face
+    /// draws as built once a gate published it, else the condensed system fallback.
+    func uiFont(scale: CGFloat = 1) -> UIFont {
+        let size = size * scale
+        if let asset {
+            if let sha = asset.sha256, let face = SDUIAssetFontRegistry.face(sha) { return UIFont(descriptor: face.descriptor, size: size) }
+            return SDUIAssetFontRegistry.fallbackFont(size: size, weight: weight.uiFontWeight)
+        }
+        if let family, let descriptor = Self.customFace(family: family, weight: weight.uiFontWeight, monospacedDigits: monospacedDigits == true) {
+            return UIFont(descriptor: descriptor, size: size)
+        }
+        return monospacedDigits == true
+            ? .monospacedDigitSystemFont(ofSize: size, weight: weight.uiFontWeight)
+            : .systemFont(ofSize: size, weight: weight.uiFontWeight)
+    }
+
+    private struct FaceKey: Hashable {
+        let family: String
+        let weight: CGFloat
+        let monospacedDigits: Bool
+    }
+
+    private static let facesLock = NSLock()
+    nonisolated(unsafe) private static var faces: [FaceKey: UIFontDescriptor?] = [:]
+
+    /// The matched face, cached: scale groups measure many times per layout pass.
+    private static func customFace(family: String, weight: UIFont.Weight, monospacedDigits: Bool) -> UIFontDescriptor? {
+        let key = FaceKey(family: family, weight: weight.rawValue, monospacedDigits: monospacedDigits)
+        facesLock.lock()
+        defer { facesLock.unlock() }
+        if let cached = faces[key] { return cached }
+        var descriptor: UIFontDescriptor?
+        if let named = UIFont(name: family, size: 17) {
+            var attributes: [UIFontDescriptor.AttributeName: Any] = [
+                .family: named.familyName, .traits: [UIFontDescriptor.TraitKey.weight: weight],
+            ]
+            // A variable face ignores the weight trait, so its wght axis carries the weight instead.
+            if Self.hasWeightAxis(named) {
+                attributes[UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String)] = [Self.wghtTag: Self.cssWeight(weight)]
+            }
+            if monospacedDigits, #available(iOS 15.0, *) {
+                attributes[.featureSettings] = [[UIFontDescriptor.FeatureKey.type: kNumberSpacingType, .selector: kMonospacedNumbersSelector]]
+            }
+            descriptor = UIFontDescriptor(fontAttributes: attributes)
+        }
+        faces[key] = .some(descriptor)
+        return descriptor
+    }
+
+    static let wghtTag = 0x77676874
+
+    static func hasWeightAxis(_ font: UIFont) -> Bool {
+        let axes = CTFontCopyVariationAxes(font as CTFont) as? [[CFString: Any]] ?? []
+        return axes.contains { ($0[kCTFontVariationAxisIdentifierKey] as? Int) == wghtTag }
+    }
+
+    /// The CSS weight (100 to 900) nearest to a UIKit weight.
+    static func cssWeight(_ weight: UIFont.Weight) -> Int {
+        let scale: [(UIFont.Weight, Int)] = [(.ultraLight, 100), (.thin, 200), (.light, 300), (.regular, 400), (.medium, 500),
+                                             (.semibold, 600), (.bold, 700), (.heavy, 800), (.black, 900)]
+        return scale.min { abs($0.0.rawValue - weight.rawValue) < abs($1.0.rawValue - weight.rawValue) }?.1 ?? 400
     }
     
     static let title = SDUIFont(size: 24, weight: .semibold)
@@ -545,6 +623,56 @@ struct SDUIStateStyle: Decodable {
     var scale: CGFloat?
     var rotation: CGFloat?
     var opacity: CGFloat?
+    /// A 3D turn of the pose (Phase 0): the 360° card flip in 2D.
+    var rotation3D: SDUIRotation3D?
+}
+
+/// Degrees about each axis, applied Y, then X, then Z, with a perspective (0 = flat, 1 = SwiftUI's default).
+struct SDUIRotation3D: Decodable, Equatable {
+    var x: Double?
+    var y: Double?
+    var z: Double?
+    var perspective: Double?
+    /// What shows while the element faces away (§20.1): `hidden` (the default) draws nothing, `visible`
+    /// draws the mirrored content. Ignored when `back` is set.
+    var backface: SDUIBackface?
+    /// An element drawn as the back face while the element faces away (§20.1).
+    var back: SDUIElement?
+
+    enum CodingKeys: String, CodingKey { case x, y, z, perspective, backface, back }
+
+    init(x: Double? = nil, y: Double? = nil, z: Double? = nil, perspective: Double? = nil,
+         backface: SDUIBackface? = nil, back: SDUIElement? = nil) {
+        self.x = x
+        self.y = y
+        self.z = z
+        self.perspective = perspective
+        self.backface = backface
+        self.back = back
+    }
+
+    /// The angles decode strictly, as before; `backface` and `back` are Phase 0 keys, so a value this SDK
+    /// can't read is dropped rather than failing the style.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        x = try c.decodeIfPresent(Double.self, forKey: .x)
+        y = try c.decodeIfPresent(Double.self, forKey: .y)
+        z = try c.decodeIfPresent(Double.self, forKey: .z)
+        perspective = try c.decodeIfPresent(Double.self, forKey: .perspective)
+        backface = try? c.decodeIfPresent(SDUIBackface.self, forKey: .backface)
+        back = try? c.decodeIfPresent(SDUIElement.self, forKey: .back)
+    }
+
+    /// `back` is compared by presence: elements have no equality, and only the angles animate.
+    static func == (lhs: SDUIRotation3D, rhs: SDUIRotation3D) -> Bool {
+        lhs.x == rhs.x && lhs.y == rhs.y && lhs.z == rhs.z && lhs.perspective == rhs.perspective
+            && lhs.backface == rhs.backface && (lhs.back == nil) == (rhs.back == nil)
+    }
+}
+
+enum SDUIBackface: String, Decodable {
+    case hidden
+    case visible
 }
 
 /// How a state transition interpolates. Server-driven, so a designer can
@@ -560,6 +688,14 @@ enum SDUIAnimationCurve: String, Decodable {
 
 struct SDUIAnimationSpec: Decodable {
     var curve: SDUIAnimationCurve?
+    /// A shared motion token (`enter`, `exit`, `emphasis`, `micro`), preferred over `curve` when this SDK
+    /// knows it. A new key, not new `curve` values: older SDKs fail on an unknown enum value but ignore keys.
+    var curveToken: String?
+    /// Seconds to wait before the state change animates (Phase 0, 0...2), so a payoff can sequence its
+    /// flip, then its stamp, then its value. Older SDKs ignore the key.
+    var delay: Double?
+
+    var resolvedDelay: Double { min(max(delay ?? 0, 0), 2) }
     /// Seconds for the timing curves. A `spring` takes it as its RESPONSE, the
     /// time to approach the target before it overshoots and settles, so it still
     /// controls the pace rather than being ignored.
@@ -581,17 +717,95 @@ struct SDUIAnimationSpec: Decodable {
     static let minimumSpringResponse: Double = 0.05
 }
 
+/// Holds a large optional style group on the heap, so an inline `SDUIStyle` stays small enough for Debug decode frames off main.
+@propertyWrapper
+struct SDUIBoxed<Value> {
+    private final class Box { let value: Value; init(_ value: Value) { self.value = value } }
+    private var box: Box
+    init(wrappedValue: Value) { box = Box(wrappedValue) }
+    var wrappedValue: Value {
+        get { box.value }
+        set { box = Box(newValue) }
+    }
+}
+
+extension SDUIBoxed: Decodable where Value: Decodable {
+    init(from decoder: Decoder) throws { self.init(wrappedValue: try Value(from: decoder)) }
+}
+
+/// An optional held behind one nil-able reference: a value allocates a box, nil allocates nothing.
+/// For rarely served fields, so every view that copies a style or text copies one pointer instead.
+@propertyWrapper
+struct SDUIOptionalBox<Wrapped> {
+    private final class Box { let value: Wrapped; init(_ value: Wrapped) { self.value = value } }
+    private var box: Box?
+    init(wrappedValue: Wrapped?) { box = wrappedValue.map(Box.init) }
+    var wrappedValue: Wrapped? {
+        get { box?.value }
+        set { box = newValue.map(Box.init) }
+    }
+    /// Whether a box is allocated (tests).
+    var isAllocated: Bool { box != nil }
+    var projectedValue: SDUIOptionalBox<Wrapped> { self }
+}
+
+extension SDUIOptionalBox: Decodable where Wrapped: Decodable {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        self.init(wrappedValue: c.decodeNil() ? nil : try c.decode(Wrapped.self))
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// Missing or null decodes to nil, as the plain optional did. Generic, so it skips a type's own
+    /// `decodeIfPresent` overload: box only types that have none (`SDUIBoxed` is for those).
+    func decode<T: Decodable>(_: SDUIOptionalBox<T>.Type, forKey key: Key) throws -> SDUIOptionalBox<T> {
+        SDUIOptionalBox(wrappedValue: try decodeIfPresent(T.self, forKey: key))
+    }
+}
+
+extension KeyedDecodingContainer {
+    // One overload per boxed type, so each still reaches its own `decodeIfPresent` (the sheet motion checks live there).
+    func decode(_: SDUIBoxed<SDUIPadding?>.Type, forKey key: Key) throws -> SDUIBoxed<SDUIPadding?> {
+        SDUIBoxed(wrappedValue: try decodeIfPresent(SDUIPadding.self, forKey: key))
+    }
+    func decode(_: SDUIBoxed<SDUIFrame?>.Type, forKey key: Key) throws -> SDUIBoxed<SDUIFrame?> {
+        SDUIBoxed(wrappedValue: try decodeIfPresent(SDUIFrame.self, forKey: key))
+    }
+    func decode(_: SDUIBoxed<SDUIShadow?>.Type, forKey key: Key) throws -> SDUIBoxed<SDUIShadow?> {
+        SDUIBoxed(wrappedValue: try decodeIfPresent(SDUIShadow.self, forKey: key))
+    }
+    func decode(_: SDUIBoxed<SDUIInnerShadow?>.Type, forKey key: Key) throws -> SDUIBoxed<SDUIInnerShadow?> {
+        SDUIBoxed(wrappedValue: try decodeIfPresent(SDUIInnerShadow.self, forKey: key))
+    }
+    func decode(_: SDUIBoxed<SDUILoop?>.Type, forKey key: Key) throws -> SDUIBoxed<SDUILoop?> {
+        SDUIBoxed(wrappedValue: try decodeIfPresent(SDUILoop.self, forKey: key))
+    }
+    func decode(_: SDUIBoxed<SDUIEnter?>.Type, forKey key: Key) throws -> SDUIBoxed<SDUIEnter?> {
+        SDUIBoxed(wrappedValue: try decodeIfPresent(SDUIEnter.self, forKey: key))
+    }
+    func decode(_: SDUIBoxed<SDUIElementAnimationSpec?>.Type, forKey key: Key) throws -> SDUIBoxed<SDUIElementAnimationSpec?> {
+        SDUIBoxed(wrappedValue: try decodeIfPresent(SDUIElementAnimationSpec.self, forKey: key))
+    }
+    func decode(_: SDUIBoxed<SDUIExit?>.Type, forKey key: Key) throws -> SDUIBoxed<SDUIExit?> {
+        SDUIBoxed(wrappedValue: try decodeIfPresent(SDUIExit.self, forKey: key))
+    }
+    func decode(_: SDUIBoxed<SDUITimedAction?>.Type, forKey key: Key) throws -> SDUIBoxed<SDUITimedAction?> {
+        SDUIBoxed(wrappedValue: try decodeIfPresent(SDUITimedAction.self, forKey: key))
+    }
+}
+
 /// Complete styling for any element
 struct SDUIStyle: Decodable {
-    var padding: SDUIPadding?
-    var frame: SDUIFrame?
+    @SDUIBoxed var padding: SDUIPadding? = nil
+    @SDUIBoxed var frame: SDUIFrame? = nil
     var cornerRadius: CGFloat?
     /// Per-corner radius (takes precedence over cornerRadius if specified)
     var cornerRadii: SDUICornerRadii?
     var backgroundColor: SDUIColor?
-    var shadow: SDUIShadow?
+    @SDUIBoxed var shadow: SDUIShadow? = nil
     /// Inset (inner) shadow — glow/recess clipped inside the element's shape.
-    var innerShadow: SDUIInnerShadow?
+    @SDUIBoxed var innerShadow: SDUIInnerShadow? = nil
     var opacity: CGFloat?
     var clipShape: SDUIClipShape?
     var clipped: Bool?
@@ -626,19 +840,32 @@ struct SDUIStyle: Decodable {
     /// A state this map does not name falls back to the base style, so the
     /// closed box is authored once in the ordinary fields.
     var stateStyles: [String: SDUIStateStyle]?
-    /// A repeating animation (trigger mounts pause it offscreen and in the background, holding its pose; reduce motion stills it).
-    var loop: SDUILoop?
+    /// A repeating animation; it holds its pose while paused (off screen, covered, backgrounded) and reduce motion stills it.
+    @SDUIBoxed var loop: SDUILoop? = nil
+    /// Sheets only: an entrance played once when the element appears.
+    @SDUIBoxed var enter: SDUIEnter? = nil
+    /// Sheets only: the element's Lottie `animation`, set by the element decoder, never read from `style`.
+    @SDUIBoxed var animation: SDUIElementAnimationSpec? = nil
+    /// Sheets only: an exit played when a `setState` removes the element's branch.
+    @SDUIBoxed var exit: SDUIExit? = nil
+    /// Sheets only: the element's `after`, set by the element decoder, never read from `style`.
+    @SDUIBoxed var after: SDUITimedAction? = nil
+    /// Sheets only: the element's `persistKey`, set by the element decoder, never read from `style`.
+    var persistKey: SDUIPersistKey?
     /// Forces the subtree's layout direction (a clock reads left to right in every language).
     var layoutDirection: SDUILayoutDirection?
     /// Hides the element from accessibility (decorative icons and logos).
     var accessibilityHidden: Bool?
     /// How to interpolate between those states. Absent means a hard cut, which
     /// is what every shipped variant does today.
-    var stateAnimation: SDUIAnimationSpec?
+    /// Boxed: it grew Phase 0's `delay` and `curveToken`, and few styles carry it.
+    @SDUIOptionalBox var stateAnimation: SDUIAnimationSpec? = nil
     /// Uniform scale factor (1.0 = normal). Applied after frame.
     var scale: CGFloat?
     /// Rotation in degrees, clockwise. Applied after frame.
     var rotation: CGFloat?
+    /// A 3D turn (Phase 0); usually set per state in `stateStyles`.
+    @SDUIOptionalBox var rotation3D: SDUIRotation3D? = nil
     /// Fraction (0...1) of the container's width to occupy, via
     /// `containerRelativeFrame(.horizontal) { width, _ in width * fraction }`.
     /// Enables exact fractional sizing (e.g. an anchor card at 0.70).
@@ -699,11 +926,31 @@ struct SDUIStyle: Decodable {
         if let scale = override.scale { copy.scale = scale }
         if let rotation = override.rotation { copy.rotation = rotation }
         if let opacity = override.opacity { copy.opacity = opacity }
+        // Per field, as `offset` is: a state that names only `y` keeps the base's back, backface and perspective
+        // (round 6 P2-3).
+        if let rotation3D = override.rotation3D {
+            let base = copy.rotation3D
+            copy.rotation3D = SDUIRotation3D(
+                x: rotation3D.x ?? base?.x, y: rotation3D.y ?? base?.y, z: rotation3D.z ?? base?.z,
+                perspective: rotation3D.perspective ?? base?.perspective,
+                backface: rotation3D.backface ?? base?.backface, back: rotation3D.back ?? base?.back)
+        }
         return copy
     }
 
     /// Whether this element takes part in state transitions at all.
     var animatesStateChange: Bool { stateStyles?.isEmpty == false }
+
+    /// Whether the element opts into Phase 0 motion: a `rotation3D` anywhere, or a `stateAnimation`
+    /// with `delay` or `curveToken`. Only such elements leave origin/main's state-animation path.
+    var usesPhase0Motion: Bool {
+        usesRotation3D || stateAnimation?.delay != nil || stateAnimation?.curveToken != nil
+    }
+
+    /// Whether the base style or any state names `rotation3D`.
+    var usesRotation3D: Bool {
+        rotation3D != nil || (stateStyles?.values.contains { $0.rotation3D != nil } ?? false)
+    }
 
     /// Best-effort corner radius for the element, resolved from `cornerRadius`,
     /// `cornerRadii` (max corner), or a rectangle `clipShape`. Used to clip the

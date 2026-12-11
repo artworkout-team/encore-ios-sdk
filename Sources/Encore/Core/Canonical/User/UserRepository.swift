@@ -79,8 +79,13 @@ internal struct UserRepository {
         storage.load(Keys.appAccountId)
     }
     
-    func setAppAccountId(_ id: String) {
-        storage.save(id, to: Keys.appAccountId)
+    /// Nil removes the stored id, as `setLanguageOverride(nil)` does.
+    func setAppAccountId(_ id: String?) {
+        if let id {
+            storage.save(id, to: Keys.appAccountId)
+        } else {
+            storage.remove(Keys.appAccountId)
+        }
     }
 
     /// Whether the current user id came from the app's identify(), not the SDK: the
@@ -141,19 +146,35 @@ internal struct UserRepository {
     }
     
     /// Identify/re-identify a user. Persists locally AND syncs to backend.
+    /// Saves `attributes` merged into the saved set; the alias carries only the passed ones.
     func identify(currentUserId: String, newUserId: String, attributes: UserAttributes?) {
         Self.identityWriteLock.lock()
         defer { Self.identityWriteLock.unlock() }
         // 1. Local persistence
         storage.save(newUserId, to: Keys.userId)
         if let attributes {
-            save(attributes)
+            save(getAttributes().map { $0.merged(with: attributes) } ?? attributes)
         }
         
         // 2. Remote sync
         outbox?.enqueue(.userIdentify(currentUserId: currentUserId, newUserId: newUserId, attributes: attributes))
     }
     
+    /// Another signed-in user replaces the current one: their id and attributes
+    /// start clean and the server gets a new user, never an alias of the old one.
+    func switchUser(to newUserId: String, attributes: UserAttributes?) {
+        Self.identityWriteLock.lock()
+        defer { Self.identityWriteLock.unlock() }
+        storage.remove(Keys.userAttributes)
+        sessionAge.value = nil
+        storage.save(newUserId, to: Keys.userId)
+        storage.save(true, to: Keys.identified)
+        if let attributes {
+            save(attributes)
+        }
+        outbox?.enqueue(.userInit(userId: newUserId, attributes: attributes))
+    }
+
     /// Update user attributes. Local-only (no remote sync for attributes alone).
     func updateAttributes(_ attributes: UserAttributes) {
         save(attributes)

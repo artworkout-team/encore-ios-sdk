@@ -56,6 +56,10 @@ private struct SDUITriggerTreeKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct SDUISkinLayerKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     /// The nearest frame's capped axes.
     var sduiFrameCaps: SDUIFrameCaps {
@@ -67,6 +71,12 @@ extension EnvironmentValues {
     var sduiTriggerTree: Bool {
         get { self[SDUITriggerTreeKey.self] }
         set { self[SDUITriggerTreeKey.self] = newValue }
+    }
+
+    /// Inside a layer the sheet skin added, where a picture over `SheetSkinPresentation.maxSkinImagePixels` is dropped.
+    var sduiSkinLayer: Bool {
+        get { self[SDUISkinLayerKey.self] }
+        set { self[SDUISkinLayerKey.self] = newValue }
     }
 }
 
@@ -298,7 +308,7 @@ extension SDUIElementRenderer {
         return text.applySDUIFont(font)
     }
 
-    /// A capsule bar; a time-remaining value drains once a second.
+    /// A capsule bar or a ring; a time-remaining value drains once a second.
     @ViewBuilder
     func renderProgress(_ config: SDUIProgress) -> some View {
         let fill = resolveColor(config.fillColor) ?? context.appearance.color(for: .accent)
@@ -309,12 +319,28 @@ extension SDUIElementRenderer {
                 case .literal(let literal): return min(max(literal, 0), 1)
                 case .timeRemaining(let from, let to):
                     return SDUICountdownText.fraction(from: context.triggerTimes[from], to: context.triggerTimes[to], now: timeline.date)
+                case .host:
+                    return context.hostProgress.map { $0.isFinite ? min(max($0, 0), 1) : 0 } ?? 0
                 }
             }()
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(track)
-                    Capsule().fill(fill).frame(width: proxy.size.width * value)
+            if config.shape == .ring {
+                let count = SDUIRingSegments.count(config.segments)
+                let mode = config.segmentFill ?? .continuous
+                if count == 1 {
+                    // One segment is today's ring; only `whole` changes its fill (empty until complete).
+                    SDUIProgressRing(value: SDUIRingSegments.fills(progress: value, count: 1, mode: mode)[0], lineWidth: config.lineWidth ?? 4, fill: fill, track: track)
+                } else {
+                    SDUISegmentedRing(
+                        value: value, lineWidth: config.lineWidth ?? 4, fill: fill, track: track,
+                        segments: count, gap: config.segmentGap ?? SDUIRingSegments.defaultGap, mode: mode
+                    )
+                }
+            } else {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(track)
+                        Capsule().fill(fill).frame(width: proxy.size.width * value)
+                    }
                 }
             }
         }
@@ -341,9 +367,22 @@ extension SDUIElementRenderer {
     @ViewBuilder
     func renderAsyncImageWithFallback(_ config: SDUIAsyncImage, fallback: SDUIElement) -> some View {
         let fallbackView = SDUIElementRenderer(element: fallback, context: context, offer: offer, isCurrentPage: isCurrentPage)
-        if let url = resolveImageUrl(config).flatMap({ $0.isEmpty ? nil : URL(string: $0) }) {
+        if let float = triggerTree ? nil : config.floatFrame, float.width > 0, float.height > 0,
+           let url = resolveImageUrl(config).flatMap({ $0.isEmpty ? nil : URL(string: $0) }) {
+            // The served icon keeps the layout, drawn only as the picture's placeholder; the picture floats over it,
+            // its bottom on the icon's bottom, so it grows only up and sideways. A skin animation plays in the float box.
+            let outer = config.style.map { style -> SDUIStyle in var s = style; s.animation = nil; return s }
+            fallbackView.hidden()
+                .overlay(alignment: .bottom) {
+                    CachedAsyncImage(url: url, contentMode: .fit, placeholder: { fallbackView }, shimmers: false)
+                        .frame(width: float.width, height: float.height, alignment: .bottom)
+                        .modifier(SDUIElementAnimationModifier(spec: config.style?.animation, persistKey: config.style?.persistKey?.value))
+                        .allowsHitTesting(false)
+                }
+                .modifier(SDUIStyleModifier(style: outer))
+        } else if let url = resolveImageUrl(config).flatMap({ $0.isEmpty ? nil : URL(string: $0) }) {
             CachedAsyncImage(url: url, contentMode: config.contentMode?.contentMode ?? .fit, placeholder: { fallbackView },
-                             shimmers: Self.fallbackImageShimmers)
+                             shimmers: Self.fallbackImageShimmers, capInsets: config.capInsets?.edgeInsets)
                 .modifier(SDUIStyleModifier(style: config.style))
         } else {
             fallbackView.modifier(SDUIStyleModifier(style: config.style))
@@ -365,6 +404,130 @@ extension SDUIElementRenderer {
     /// `listCountAtLeast`: the host list has at least `min` items.
     func hostListHasAtLeast(_ list: String, _ min: Int) -> Bool {
         (context.hostLists[list]?.count ?? 0) >= min
+    }
+}
+
+// MARK: - Progress ring
+
+/// A full track circle and an arc from 12 o'clock, clockwise (counter-clockwise in RTL), with round
+/// caps, stroked inside the frame. No animation, like the bar.
+struct SDUIProgressRing: View {
+    let value: Double
+    let lineWidth: CGFloat
+    let fill: Color
+    let track: Color
+
+    var body: some View {
+        ZStack {
+            Circle().inset(by: lineWidth / 2).stroke(track, lineWidth: lineWidth)
+            if value > 0 {
+                Circle().inset(by: lineWidth / 2)
+                    .trim(from: 0, to: value)
+                    .stroke(fill, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+        }
+        .flipsForRightToLeftLayoutDirection(true)
+    }
+}
+
+// MARK: - Segmented ring
+
+/// A ring's segments: their fill and their stroke paths, in degrees clockwise from 12 o'clock.
+enum SDUIRingSegments {
+    static let defaultGap: Double = 12
+    static let countRange = 1...12
+
+    /// One segment's stroke path. Equal ends are a dot: the segment was too short for its caps.
+    struct Arc: Equatable {
+        let start: Double
+        let end: Double
+        var isDot: Bool { start == end }
+    }
+
+    static func count(_ served: Int?) -> Int {
+        min(max(served ?? 1, countRange.lowerBound), countRange.upperBound)
+    }
+
+    /// How full each segment is, 0...1, in order from 12 o'clock.
+    static func fills(progress: Double, count: Int, mode: SDUIProgressSegmentFill) -> [Double] {
+        let n = self.count(count)
+        let p = progress.isFinite ? min(max(progress, 0), 1) : 0
+        switch mode {
+        case .continuous:
+            return (0..<n).map { min(max(p * Double(n) - Double($0), 0), 1) }
+        case .whole:
+            // 0.7 * 10 is 6.9999999 in floating point: the epsilon makes it 7.
+            let filled = Int((p * Double(n) + 1e-9).rounded(.down))
+            return (0..<n).map { $0 < filled ? 1 : 0 }
+        }
+    }
+
+    /// Gaps centred on the boundaries, each path shortened by its round cap at both ends so the
+    /// visible gap is `gap`. One segment is the whole circle.
+    static func arcs(count: Int, gap: Double, lineWidth: Double, radius: Double) -> [Arc] {
+        let n = self.count(count)
+        guard n > 1 else { return [Arc(start: 0, end: 360)] }
+        let span = 360 / Double(n)
+        let cap = radius > 0 ? (lineWidth / 2) / radius * 180 / .pi : span
+        let half = min(max(gap, 0), 45) / 2
+        return (0..<n).map { i in
+            let start = Double(i) * span + half + cap
+            let end = Double(i + 1) * span - half - cap
+            guard end > start else {
+                let mid = (Double(i) + 0.5) * span
+                return Arc(start: mid, end: mid)
+            }
+            return Arc(start: start, end: end)
+        }
+    }
+}
+
+/// The ring in separate arcs: each segment's track, then its fill from the segment's start.
+/// Clockwise from 12 o'clock (counter-clockwise in RTL), round caps, no animation.
+struct SDUISegmentedRing: View {
+    let value: Double
+    let lineWidth: CGFloat
+    let fill: Color
+    let track: Color
+    let segments: Int
+    let gap: Double
+    let mode: SDUIProgressSegmentFill
+
+    var body: some View {
+        GeometryReader { proxy in
+            let radius = max((min(proxy.size.width, proxy.size.height) - lineWidth) / 2, 0)
+            let arcs = SDUIRingSegments.arcs(count: segments, gap: gap, lineWidth: lineWidth, radius: radius)
+            let fills = SDUIRingSegments.fills(progress: value, count: segments, mode: mode)
+            let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+            ZStack {
+                ForEach(arcs.indices, id: \.self) { i in
+                    SDUIRingArc(radius: radius, start: arcs[i].start, end: arcs[i].end).stroke(track, style: style)
+                    if fills[i] > 0 {
+                        let arc = arcs[i]
+                        SDUIRingArc(radius: radius, start: arc.start, end: arc.start + (arc.end - arc.start) * fills[i]).stroke(fill, style: style)
+                    }
+                }
+            }
+        }
+        .flipsForRightToLeftLayoutDirection(true)
+    }
+}
+
+/// An arc of a circle centred in its frame, between angles in degrees clockwise from 12 o'clock.
+/// Equal angles draw a round-capped dot.
+private struct SDUIRingArc: Shape {
+    let radius: CGFloat
+    let start: Double
+    let end: Double
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        // A dot is a sweep too short to see, so its round caps draw it.
+        let sweepEnd = end > start ? end : start + 0.001
+        path.addArc(center: CGPoint(x: rect.midX, y: rect.midY), radius: radius,
+                    startAngle: .degrees(start - 90), endAngle: .degrees(sweepEnd - 90), clockwise: false)
+        return path
     }
 }
 
@@ -585,12 +748,17 @@ struct SDUILoopFrame: Equatable {
     var rotation: Double = 0
     var x: CGFloat = 0
     var y: CGFloat = 0
+    /// Sheets only: offset in units of the element's own width and height, added to `x` and `y`.
+    var fx: CGFloat = 0
+    var fy: CGFloat = 0
 
     /// The pose at `progress` (0...1 of a cycle), each segment eased by `curve`.
-    static func at(_ progress: Double, keyframes: [SDUILoopKeyframe], curve: SDUIAnimationCurve?) -> SDUILoopFrame {
+    static func at(_ progress: Double, keyframes: [SDUILoopKeyframe], curve: SDUIAnimationCurve?, token: String? = nil) -> SDUILoopFrame {
         guard let first = keyframes.first else { return SDUILoopFrame() }
         guard keyframes.count > 1 else { return frame(first) }
         let p = min(max(progress, 0), 1)
+        // At or past the last `at`, the last keyframe applies, even after a zero-length segment ending there.
+        if let last = keyframes.last, p >= last.at { return frame(last) }
         var lower = first
         var upper = keyframes[keyframes.count - 1]
         for (index, keyframe) in keyframes.enumerated() where index + 1 < keyframes.count {
@@ -601,14 +769,17 @@ struct SDUILoopFrame: Equatable {
             }
         }
         let span = upper.at - lower.at
-        let t = eased(span > 0 ? (p - lower.at) / span : 0, curve)
+        let u = span > 0 ? (p - lower.at) / span : 0
+        let t = token.flatMap(SDUIMotionToken.init(rawValue:)).map { CGFloat($0.ease.value(u)) } ?? eased(u, curve)
         let a = frame(lower), b = frame(upper)
         return SDUILoopFrame(
             scale: a.scale + (b.scale - a.scale) * t,
             opacity: a.opacity + (b.opacity - a.opacity) * Double(t),
             rotation: a.rotation + (b.rotation - a.rotation) * Double(t),
             x: a.x + (b.x - a.x) * t,
-            y: a.y + (b.y - a.y) * t
+            y: a.y + (b.y - a.y) * t,
+            fx: a.fx + (b.fx - a.fx) * t,
+            fy: a.fy + (b.fy - a.fy) * t
         )
     }
 
@@ -619,13 +790,22 @@ struct SDUILoopFrame: Equatable {
             opacity: keyframe.opacity ?? 1,
             rotation: keyframe.rotation ?? 0,
             x: keyframe.offset?.x ?? 0,
-            y: keyframe.offset?.y ?? 0
+            y: keyframe.offset?.y ?? 0,
+            fx: keyframe.offsetFraction?.x ?? 0,
+            fy: keyframe.offsetFraction?.y ?? 0
         )
     }
 
     static func pose(_ pose: SDUILoopPose) -> SDUILoopFrame {
         SDUILoopFrame(scale: pose.scale ?? 1, opacity: pose.opacity ?? 1, rotation: pose.rotation ?? 0,
-                      x: pose.offset?.x ?? 0, y: pose.offset?.y ?? 0)
+                      x: pose.offset?.x ?? 0, y: pose.offset?.y ?? 0,
+                      fx: pose.offsetFraction?.x ?? 0, fy: pose.offsetFraction?.y ?? 0)
+    }
+
+    /// `self` eased from the identity pose: `t` 0 is the identity, 1 is `self` (an exit's end pose).
+    func scaled(by t: CGFloat) -> SDUILoopFrame {
+        SDUILoopFrame(scale: 1 + (scale - 1) * t, opacity: 1 + (opacity - 1) * Double(t), rotation: rotation * Double(t),
+                      x: x * t, y: y * t, fx: fx * t, fy: fy * t)
     }
 
     static func eased(_ t: Double, _ curve: SDUIAnimationCurve?) -> CGFloat {
@@ -639,6 +819,7 @@ struct SDUILoopFrame: Equatable {
     }
 }
 
+@available(iOS 15.0, *)
 struct SDUILoopModifier: ViewModifier {
     let loop: SDUILoop?
     @Environment(\.sduiMotionPaused) private var paused
@@ -660,7 +841,7 @@ struct SDUILoopModifier: ViewModifier {
                 // Paused (off screen, under a sheet, the background): it holds its pose; before it
                 // has ever run, that is the phaseOffset pose.
                 TimelineView(.animation(minimumInterval: nil, paused: paused)) { timeline in
-                    apply(content, SDUILoopFrame.at(Self.progress(clock, at: timeline.date, loop: loop), keyframes: loop.keyframes, curve: loop.curve))
+                    apply(content, SDUILoopFrame.at(Self.progress(clock, at: timeline.date, loop: loop), keyframes: loop.keyframes, curve: loop.curve, token: loop.curveToken))
                 }
                 .onAppear { if !paused { clock.resume(at: Date()) } }
                 .onChange(of: paused) { isPaused in
@@ -675,7 +856,7 @@ struct SDUILoopModifier: ViewModifier {
     /// Under reduce motion: the authored pose, else the `phaseOffset` pose.
     static func reducedFrame(_ loop: SDUILoop) -> SDUILoopFrame {
         if let pose = loop.reducedMotion { return SDUILoopFrame.pose(pose) }
-        return SDUILoopFrame.at(loop.phaseOffset ?? 0, keyframes: loop.keyframes, curve: loop.curve)
+        return SDUILoopFrame.at(loop.phaseOffset ?? 0, keyframes: loop.keyframes, curve: loop.curve, token: loop.curveToken)
     }
 
     private func apply(_ content: Content, _ frame: SDUILoopFrame) -> some View {

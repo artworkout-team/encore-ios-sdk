@@ -84,9 +84,11 @@ internal final class AnalyticsClient {
     /// Track a typed analytics event. Uses stored userId if distinctId not provided.
     /// `locale` overrides the session's served locale, for a surface served on its own response.
     func track<T: AnalyticsEvent>(_ event: T, distinctId: String? = nil, locale: String? = nil) {
+        // Off: dropped, never queued for later.
+        guard SDKSwitch.isOn else { return }
         let resolvedId = EventEnvelope.resolveDistinctId(distinctId ?? userId.value)
 
-        guard let properties = encode(event) else {
+        guard var properties = encode(event) else {
             Logger.error(.protocol(.decoding(EncodingError.invalidValue(event, .init(codingPath: [], debugDescription: "Failed to encode \(T.eventName)")))), context: .analytics)
             return
         }
@@ -99,12 +101,17 @@ internal final class AnalyticsClient {
         if let appAccountId = userManager?.appAccountId {
             metadata["app_account_id"] = appAccountId
         }
+        metadata.merge(WrapperIdentity.fields) { own, _ in own }
         // Include-when-present: a pre-localization backend names no locale.
         let override = locale.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         if let locale = override ?? localeProvider(), !locale.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             metadata["locale"] = locale
         }
         
+        PresentationSequence.stamp(&properties)
+        PresentationRequestIds.stamp(&properties)
+        PresentationSceneFallbacks.stamp(&properties, eventName: T.eventName)
+
         // The one boundary every typed event crosses: an envelope that lost its
         // attribution here ships a row nobody can join, and it looks healthy
         // until the funnel query runs weeks later.
@@ -157,7 +164,8 @@ internal final class AnalyticsClient {
             sink.identify(userId: userId, userProperties: userProperties)
         }
 
-        if shouldEmitUserIdentified(userId: userId, attributes: attributes) {
+        // Off: the dedup hash is not written either, so the identify still goes out once turned back on.
+        if SDKSwitch.isOn, shouldEmitUserIdentified(userId: userId, attributes: attributes) {
             track(UserIdentifiedEvent(userId: userId, attributes: attributes))
         }
     }

@@ -27,6 +27,8 @@ internal protocol TriggerHosting: AnyObject {
     func setTexts(_ texts: [TriggerTextSlot: String])
     /// Passed to every sheet the trigger opens.
     var publisherReward: PublisherReward? { get set }
+    /// The app's copy for every sheet the trigger opens.
+    var sheetText: TriggerSheetText { get set }
     /// Each opened sheet's result, once, after it closes.
     var onResult: ((PresentationResult) -> Void)? { get set }
     /// The view went away: stop work in flight (a pop waiting behind another sheet).
@@ -37,12 +39,31 @@ internal protocol TriggerHosting: AnyObject {
     var suppressed: Bool { get set }
     /// Loads again, e.g. after a claim.
     func reload()
+    /// The app's GiftsButton host state: redraws in place, never refetches; events carry its status only.
+    func setHostState(_ state: GiftsButtonHostState?)
+    /// Whether a look is drawn, once the host has answered for a user; only on change.
+    var showingPublisher: AnyPublisher<Bool, Never> { get }
+    /// The app's moment. With earliest-point serving on, a change serves again, debounced.
+    func setMoment(_ moment: Moment?)
 }
 
-/// What a host takes: its height, and its look's cap (nil fills the container).
+extension TriggerHosting {
+    func setMoment(_ moment: Moment?) {}
+}
+
+/// What a host takes: its height, its look's cap (nil fills the container), and its aspect ratio
+/// (nil keeps the fixed height; set, the height follows the width, ``TriggerAspect``).
 internal struct TriggerSize: Equatable {
     var height: CGFloat
     var maxWidth: CGFloat?
+    var aspectRatio: CGFloat? = nil
+
+    /// The height drawn at `width`: the fixed height, or for an aspect look its width's height
+    /// once a width is known (nothing drawn stays 0).
+    func drawnHeight(width: CGFloat?) -> CGFloat {
+        guard height > 0, let aspectRatio, let width, width > 0 else { return height }
+        return TriggerAspect.height(width: width, maxWidth: maxWidth, ratio: aspectRatio)
+    }
 }
 
 extension TriggerHosting {
@@ -56,11 +77,19 @@ extension TriggerHosting {
             .removeDuplicates()
             .eraseToAnyPublisher()
     }
+
+    /// Only GiftsButton draws a host state.
+    func setHostState(_ state: GiftsButtonHostState?) {}
+
+    /// Once answered, whether it draws anything.
+    var showingPublisher: AnyPublisher<Bool, Never> {
+        slotStatePublisher.filter(\.answered).map { $0.height > 0 }.removeDuplicates().eraseToAnyPublisher()
+    }
 }
 
 extension TriggerHostModel: TriggerHosting {
     var heightPublisher: AnyPublisher<CGFloat, Never> {
-        $shown.map { $0?.presentation.height ?? 0 }.removeDuplicates().eraseToAnyPublisher()
+        $shown.map { $0?.presentation.slotHeight ?? 0 }.removeDuplicates().eraseToAnyPublisher()
     }
 
     var maxWidthPublisher: AnyPublisher<CGFloat?, Never> {
@@ -68,13 +97,23 @@ extension TriggerHostModel: TriggerHosting {
     }
 
     var sizePublisher: AnyPublisher<TriggerSize, Never> {
-        $shown.map { TriggerSize(height: $0?.presentation.height ?? 0, maxWidth: $0?.presentation.maxWidth) }
+        $shown.map { TriggerSize(height: $0?.presentation.slotHeight ?? 0, maxWidth: $0?.presentation.maxWidth, aspectRatio: $0?.presentation.aspectRatio) }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
+
+    /// No answer before the host has a user (`configure()`), so an app keeps its own view until then.
+    /// A presented look counts as drawn: an app that hides the slot on false would hide what is measured.
+    var showingPublisher: AnyPublisher<Bool, Never> {
+        Publishers.CombineLatest($answeredForUser, $shown.map { ($0?.presentation.slotHeight ?? 0) > 0 || $0?.presentation.presented != nil })
+            .filter { $0.0 }
+            .map { $0.1 }
             .removeDuplicates()
             .eraseToAnyPublisher()
     }
 
     var slotStatePublisher: AnyPublisher<TriggerSlotState, Never> {
-        Publishers.CombineLatest($answered, $shown.map { $0?.presentation.height ?? 0 })
+        Publishers.CombineLatest($answered, $shown.map { $0?.presentation.slotHeight ?? 0 })
             .map { TriggerSlotState(answered: $0, height: $1) }
             .removeDuplicates()
             .eraseToAnyPublisher()
@@ -85,13 +124,15 @@ extension TriggerHostModel: TriggerHosting {
     }
 
     func makeView() -> AnyView {
-        AnyView(TriggerHostView(model: self))
+        guard #available(iOS 15.0, *) else { return AnyView(EmptyView()) }
+        return AnyView(TriggerHostView(model: self))
     }
 }
 
 // MARK: - View
 
 @MainActor
+@available(iOS 15.0, *)
 internal struct TriggerHostView<Plugin: TriggerPlugin>: View {
     /// Appearance lives on the model, set by the public view that owns it.
     @ObservedObject var model: TriggerHostModel<Plugin>
@@ -103,14 +144,30 @@ internal struct TriggerHostView<Plugin: TriggerPlugin>: View {
         // The zero-height spacer keeps `.task` alive while nothing shows.
         VStack(spacing: 0) {
             Color.clear.frame(height: 0)
-            if let shown = model.shown {
+            if let shown = model.shown, shown.presentation.presented != nil {
+                // A presented look takes no height: only the slot's line is measured, for when it is seen.
+                Color.clear.frame(height: 0)
+                    .background(
+                        GeometryReader { proxy in
+                            TriggerVisibilityProbe(frame: proxy.frame(in: .global), report: report(fraction:covered:), measuresLine: true) { probe in
+                                model.visibilityCheck = { [weak probe] in probe.map(TriggerVisibility.isSeen) ?? false }
+                            }
+                        }
+                    )
+                    .onDisappear { report(fraction: 0, covered: false) }
+            } else if let shown = model.shown {
                 model.plugin.render(shown.presentation.model, scope: TriggerRenderScope(
                     onScreen: onScreen,
                     busy: model.isActing,
+                    hint: model.isHinting,
                     tapped: { target in Task { await model.tap(target) } },
                     dismissed: { model.dismiss() }
                 ))
-                .frame(height: shown.presentation.height)
+                // The entrance plays once per drawn content; a same-content refresh keeps the clock.
+                .environment(\.sduiTriggerMotion, model.motionClocks.motion(for: TriggerHostModel<Plugin>.motionKey(shown)))
+                // An aspect look fills the mount, which sizes it from its width.
+                .frame(height: shown.presentation.aspectRatio == nil ? shown.presentation.height : nil)
+                .frame(maxHeight: shown.presentation.aspectRatio == nil ? nil : .infinity)
                 .modifier(ServedLayoutDirectionModifier(locale: shown.variant.locale))
                 // The app's direction, kept for placing the look: leading is the app's leading,
                 // whatever language the look is in.
@@ -124,6 +181,17 @@ internal struct TriggerHostView<Plugin: TriggerPlugin>: View {
                     }
                 )
                 .onDisappear { report(fraction: 0, covered: false) }
+            } else if model.awaitsHoldoutExposure {
+                // A holdout is exposed when the slot's line is seen for the dwell, as an impression would be.
+                Color.clear.frame(height: 0)
+                    .background(
+                        GeometryReader { proxy in
+                            TriggerVisibilityProbe(frame: proxy.frame(in: .global), report: report(fraction:covered:), measuresLine: true) { probe in
+                                model.visibilityCheck = { [weak probe] in probe.map(TriggerVisibility.isSeen) ?? false }
+                            }
+                        }
+                    )
+                    .onDisappear { report(fraction: 0, covered: false) }
             }
         }
         .task {
@@ -151,11 +219,11 @@ internal struct TriggerHostView<Plugin: TriggerPlugin>: View {
         }
     }
 
-    /// `covered`: an Encore sheet (or another modal) is over it, so its motion pauses; the
-    /// impression dwell keeps its own cover check.
+    /// `covered`: an Encore sheet (or another modal) is over it, so its motion pauses and its appearance
+    /// ends; the impression dwell keeps its own cover check.
     private func report(fraction: Double, covered: Bool) {
         onScreen = fraction > 0 && !covered
-        model.visibilityChanged(fraction >= 0.5)
+        model.visibilityChanged(fraction >= 0.5, covered: covered)
     }
 }
 
@@ -164,11 +232,14 @@ internal struct TriggerHostView<Plugin: TriggerPlugin>: View {
 internal struct TriggerVisibilityProbe: UIViewRepresentable {
     let frame: CGRect
     let report: (Double, Bool) -> Void
+    /// A slot with no height (a presented look's, a holdout's): measured as a line across it.
+    var measuresLine = false
     /// Hands the probe to the model, which measures again when the dwell ends.
     let attach: (TriggerVisibilityProbeView) -> Void
 
     func makeUIView(context: Context) -> TriggerVisibilityProbeView {
         let view = TriggerVisibilityProbeView()
+        view.measuresLine = measuresLine
         view.onChange = report
         attach(view)
         return view
@@ -186,6 +257,10 @@ internal struct TriggerVisibilityProbe: UIViewRepresentable {
 internal final class TriggerVisibilityProbeView: UIView {
     /// The share in view, and whether a sheet or another modal is over it.
     var onChange: ((Double, Bool) -> Void)?
+    /// Measured as a one-point line across its top: a slot with no height is seen when its line is.
+    /// A clip sized to the empty slot (a card around it) is as empty as the line, so the clips with
+    /// height decide, as on Android.
+    var measuresLine = false
     /// Also measures again when an enclosing UIKit scroll view scrolls: a probe bound to a plain
     /// UIView gets no SwiftUI moves.
     var followsScrollViews = false {
@@ -205,13 +280,13 @@ internal final class TriggerVisibilityProbeView: UIView {
         let center = NotificationCenter.default
         lifecycleObservers = [
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.setInBackground(true) }
+                MainDelivery.run { self?.setInBackground(true) }
             },
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.setInBackground(false) }
+                MainDelivery.run { self?.setInBackground(false) }
             },
             center.addObserver(forName: .encoreSheetShowingDidChange, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.setNeedsMeasure() }
+                MainDelivery.run { self?.setNeedsMeasure() }
             },
         ]
     }
@@ -236,7 +311,7 @@ internal final class TriggerVisibilityProbeView: UIView {
         while let current = node {
             if let scroll = current as? UIScrollView {
                 scrollObservations.append(scroll.observe(\.contentOffset) { [weak self] _, _ in
-                    MainActor.assumeIsolated { self?.setNeedsMeasure() }
+                    MainDelivery.run { self?.setNeedsMeasure() }
                 })
             }
             node = current.superview
@@ -269,13 +344,16 @@ internal enum TriggerVisibility {
     }
 
     /// Share of `view` in view, 0...1: its frame clipped by the window and by every ancestor
-    /// that clips to its bounds (scroll views, clipped containers). Geometry only: a cover is
-    /// checked apart, so a trigger under a modal keeps waiting for it to go. A view outside a
-    /// window or under a hidden ancestor is not in view.
+    /// that clips to its bounds (scroll views, clipped containers); a slot's line skips the clips
+    /// with no height. Geometry only: a cover is checked apart, so a trigger under a modal keeps
+    /// waiting for it to go. A view outside a window or under a hidden ancestor is not in view.
     @MainActor
     static func visibleFraction(of view: UIView) -> Double {
         guard let window = view.window, !window.isHidden else { return 0 }
-        let frame = view.convert(view.bounds, to: window)
+        var frame = view.convert(view.bounds, to: window)
+        let probe = view as? TriggerVisibilityProbeView
+        let isLine = probe?.measuresLine == true && frame.height < 1
+        if isLine { frame.size.height = 1 }
         var visible = frame.intersection(window.bounds)
         var current: UIView? = view
         guard window.alpha > 0.01 else { return 0 }
@@ -286,11 +364,36 @@ internal enum TriggerVisibility {
             if node.isHidden || node.alpha <= 0.01 || node.layer.opacity <= 0.01 { return 0 }
             if let trigger = node as? EncoreTriggerView { hostShare = combined(hostShare, host: trigger.hostVisibleFraction) }
             if node !== view, node.clipsToBounds {
-                visible = visible.intersection(node.convert(node.bounds, to: window))
+                var clip = node.convert(node.bounds, to: window)
+                if isLine {
+                    // A line skips a clip with no height; one whose top is in a clip (its bottom edge
+                    // included) is in it, as Android's lineFraction counts it.
+                    if clip.height > 0 {
+                        if frame.minY >= clip.minY, frame.minY <= clip.maxY { clip.size.height = max(clip.height, frame.maxY - clip.minY) }
+                        visible = visible.intersection(clip)
+                    }
+                } else {
+                    visible = visible.intersection(clip)
+                }
             }
             current = node.superview
         }
         return combined(visibleFraction(of: frame, in: visible.isNull ? .zero : visible), host: hostShare)
+    }
+
+    /// The part of `view` the user can see, in window coordinates: its frame clipped by the window and by every
+    /// ancestor that clips to its bounds, itself included. Null when hidden, transparent or out of a window.
+    @MainActor
+    static func visibleRect(of view: UIView) -> CGRect {
+        guard let window = view.window, !window.isHidden, window.alpha > 0.01 else { return .null }
+        var visible = view.convert(view.bounds, to: window).intersection(window.bounds)
+        var current: UIView? = view
+        while let node = current, node !== window {
+            if node.isHidden || node.alpha <= 0.01 || node.layer.opacity <= 0.01 { return .null }
+            if node.clipsToBounds { visible = visible.intersection(node.convert(node.bounds, to: window)) }
+            current = node.superview
+        }
+        return visible
     }
 
     /// `native` times the share a bridge's framework can see, clamped to 0...1. A host share

@@ -7,6 +7,7 @@
 //  floored at the smallest minimumScaleFactor among them. A member that still does not fit truncates.
 //
 
+import Combine
 import SwiftUI
 import UIKit
 
@@ -27,7 +28,7 @@ struct SDUIScaleMeasure: Sendable, Equatable {
 
     /// The widest of the texts at the base size (a countdown's room).
     var widest: String {
-        let font = Self.uiFont(font, scale: 1)
+        let font = font.uiFont(scale: 1)
         return texts.max { ($0 as NSString).size(withAttributes: [.font: font]).width < ($1 as NSString).size(withAttributes: [.font: font]).width } ?? ""
     }
 
@@ -46,7 +47,7 @@ struct SDUIScaleMeasure: Sendable, Equatable {
     }
 
     private func fits(scale: CGFloat, width: CGFloat) -> Bool {
-        let font = Self.uiFont(font, scale: scale)
+        let font = font.uiFont(scale: scale)
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .kern: (self.font.tracking ?? 0) * scale]
         let available = width + 0.01 // float noise only; both sides are whole pixels
         return texts.allSatisfy { text in
@@ -82,29 +83,44 @@ struct SDUIScaleMeasure: Sendable, Equatable {
         return tooWide ? nil : count
     }
 
-    /// The UIKit font SwiftUI draws for `font` at `scale`.
-    static func uiFont(_ font: SDUIFont, scale: CGFloat) -> UIFont {
-        let size = font.size * scale
-        return font.monospacedDigits == true
-            ? .monospacedDigitSystemFont(ofSize: size, weight: font.weight.uiFontWeight)
-            : .systemFont(ofSize: size, weight: font.weight.uiFontWeight)
+    /// The widest text a countdown format can show in `digit`, so ticking digits never move the factor.
+    static func widestCountdownTexts(_ format: SDUICountdownFormat, units: (hours: String, minutes: String, seconds: String), digit: Character = "8") -> [String] {
+        let dd = String([digit, digit])
+        switch format {
+        case .clock: return ["\(dd):\(dd):\(dd)"]
+        case .hoursMinutes: return ["\(dd):\(dd)"]
+        case .hours, .minutes, .seconds: return [dd]
+        case .largestUnit: return [units.hours, units.minutes, units.seconds].map { "\(dd) \($0)" }
+        }
     }
 
-    /// The widest text a countdown format can show, so ticking digits never move the factor.
-    static func widestCountdownTexts(_ format: SDUICountdownFormat, units: (hours: String, minutes: String, seconds: String)) -> [String] {
-        switch format {
-        case .clock: return ["88:88:88"]
-        case .hoursMinutes: return ["88:88"]
-        case .hours, .minutes, .seconds: return ["88"]
-        case .largestUnit: return [units.hours, units.minutes, units.seconds].map { "88 \($0)" }
-        }
+    private struct DigitKey: Hashable {
+        let family: String?
+        let weight: CGFloat
+        let monospacedDigits: Bool
+        let size: CGFloat
+    }
+
+    private static let digitsLock = NSLock()
+    nonisolated(unsafe) private static var digits: [DigitKey: Character] = [:]
+
+    /// The widest digit in `font`, cached per face: an app's countdown face may have proportional digits.
+    static func widestDigit(_ font: SDUIFont) -> Character {
+        let key = DigitKey(family: font.asset.map { "\(SDUIAssetFonts.familyPrefix)\($0.sha256 ?? $0.id)" } ?? font.family, weight: font.weight.uiFontWeight.rawValue, monospacedDigits: font.monospacedDigits == true, size: font.size)
+        digitsLock.lock()
+        defer { digitsLock.unlock() }
+        if let cached = digits[key] { return cached }
+        let attributes: [NSAttributedString.Key: Any] = [.font: font.uiFont()]
+        let widest = "0123456789".max { NSAttributedString(string: String($0), attributes: attributes).size().width < NSAttributedString(string: String($1), attributes: attributes).size().width } ?? "8"
+        digits[key] = widest
+        return widest
     }
 }
 
 extension SDUIFont {
     /// This font at `factor` of its size and tracking.
     func scaled(_ factor: CGFloat) -> SDUIFont {
-        SDUIFont(size: size * factor, weight: weight, monospacedDigits: monospacedDigits, tracking: tracking.map { $0 * factor })
+        SDUIFont(size: size * factor, weight: weight, monospacedDigits: monospacedDigits, tracking: tracking.map { $0 * factor }, family: family, asset: asset)
     }
 
     /// What an unstyled `Text` draws at: body, 17 pt regular.
@@ -116,11 +132,14 @@ extension SDUIFont {
 /// Every scale group in one look tree: each member's needed scale, and the factor all draw at.
 @MainActor
 final class SDUIScaleGroups: ObservableObject {
-    @Published private(set) var factors: [String: CGFloat] = [:]
+    /// Declared, so the default getter never reflects over this class's fields.
+    nonisolated(unsafe) let objectWillChange = ObservableObjectPublisher()
+
+    @DirectPublished private(set) var factors: [String: CGFloat] = [:]
     /// Members that fit at their base size where laid out: they take only the width they draw at,
     /// so a shrunk group leaves no gaps beside them. One leaves the set when its text changes or no
     /// longer fits where it is drawn.
-    @Published private(set) var whole: Set<UUID> = []
+    @DirectPublished private(set) var whole: Set<UUID> = []
     private var members: [String: [UUID: (needed: CGFloat, floor: CGFloat?)]] = [:]
     /// What each member last measured, and at what width: the same again measures nothing.
     private var measured: [UUID: (width: CGFloat, measure: SDUIScaleMeasure)] = [:]
@@ -195,7 +214,8 @@ final class SDUIScaleGroups: ObservableObject {
         guard !publishing else { return }
         publishing = true
         // The main queue, not a Task: it also runs inside a nested run loop (a host drawing a
-        // snapshot), where a main-actor Task would wait for the caller to yield.
+        // snapshot), where a main-actor Task would wait for the caller to yield. The block is on main, so it cannot trap.
+        // swiftlint:disable:next no_assume_isolated
         DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.publish() } }
     }
 

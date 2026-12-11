@@ -17,11 +17,14 @@ internal struct ClaimLogEntry: Codable, Equatable, Sendable {
     let placement: String?
     /// Verified, or the user said they finished: no longer a reminder.
     var finished: Bool
-    /// When the claim was completed (verified, granted or self-reported). Nil when open, or when
-    /// it only ended (expired, failed); absent on rows older than the field.
+    /// When this device learned the claim completed (verified or granted; a self-report is not one),
+    /// which can be long after the claim. Nil when open or only ended; absent on older rows.
     var completedAt: Date? = nil
     /// When the user tapped `afterComplete: .thanks`'s look for this completion; nil until then.
     var thanksTappedAt: Date? = nil
+    /// Ended by the user's Yes before the server said: still asked about, so a later verified
+    /// completes it. Nil once the server answers; absent on older rows.
+    var awaitingCompletion: Bool? = nil
 
     /// One row per claim: its transaction, else its campaign.
     var key: String { transactionId ?? "campaign:\(campaignId)" }
@@ -54,18 +57,25 @@ internal final class ClaimLog {
     }
 
     /// Records a sheet's claim. A claim already logged keeps its first claim time; verified or
-    /// self-reported marks it finished.
+    /// self-reported marks it finished, and only verified stamps the completion. A Yes on a claim
+    /// the server has not ended leaves it awaiting the server's answer.
     func record(_ offer: ClaimedOffer, verified: Bool, logoUrl: String?, perk: String? = nil, useCase: UseCase, placement: String?, userId: String) {
         let finished = verified || offer.userConfirmedCompletion
+        let awaiting = !verified && offer.userConfirmedCompletion
         var rows = entries(userId: userId)
         let entry = ClaimLogEntry(
             transactionId: offer.transactionId, campaignId: offer.campaignId, advertiserName: offer.advertiserName,
             logoUrl: logoUrl, perk: perk, claimedAt: now(), useCase: useCase.rawValue, placement: placement, finished: finished,
-            completedAt: finished ? now() : nil
+            completedAt: verified ? now() : nil, awaitingCompletion: awaiting ? true : nil
         )
         if let index = rows.firstIndex(where: { $0.key == entry.key }) {
+            if verified {
+                rows[index].awaitingCompletion = nil
+            } else if awaiting, !rows[index].finished {
+                rows[index].awaitingCompletion = true
+            }
             rows[index].finished = rows[index].finished || finished
-            if finished, rows[index].completedAt == nil { rows[index].completedAt = now() }
+            if verified, rows[index].completedAt == nil { rows[index].completedAt = now() }
         } else {
             rows.insert(entry, at: 0)
         }
@@ -100,12 +110,15 @@ internal final class ClaimLog {
     }
 
     /// The server says this claim ended: no longer a reminder. `completed` (verified, granted) also
-    /// stamps the completion; expired and failed end it without one.
+    /// stamps the completion, on a claim a Yes ended too; expired and failed end it without one.
     func markFinished(transactionId: String, userId: String, completed: Bool) {
         var rows = entries(userId: userId)
-        guard let index = rows.firstIndex(where: { $0.transactionId == transactionId && !$0.finished }) else { return }
+        guard let index = rows.firstIndex(where: {
+            $0.transactionId == transactionId && (!$0.finished || $0.awaitingCompletion == true)
+        }) else { return }
         rows[index].finished = true
-        if completed { rows[index].completedAt = now() }
+        rows[index].awaitingCompletion = nil
+        if completed, rows[index].completedAt == nil { rows[index].completedAt = now() }
         save(rows, userId: userId)
     }
 
@@ -137,12 +150,14 @@ internal final class ClaimLog {
         save(rows, userId: userId)
     }
 
-    /// The row of the latest completion on `now`'s local day, unless a claim was made since it.
+    /// The row of the latest completion learned on `now`'s local day whose claim no other claim is
+    /// newer than. Compared by claim time, since the device can learn of a completion late.
     private static func completionToday(in rows: [ClaimLogEntry], calendar: Calendar, now: Date) -> Int? {
-        let today = rows.indices.filter { rows[$0].completedAt.map { calendar.isDate($0, inSameDayAs: now) } ?? false }
-        guard let index = today.max(by: { (rows[$0].completedAt ?? .distantPast) < (rows[$1].completedAt ?? .distantPast) }),
-              let latest = rows[index].completedAt else { return nil }
-        return rows.contains { $0.claimedAt > latest } ? nil : index
+        let today = rows.indices.filter { index in
+            rows[index].completedAt.map { calendar.isDate($0, inSameDayAs: now) } ?? false
+                && !rows.contains { $0.claimedAt > rows[index].claimedAt }
+        }
+        return today.max { (rows[$0].completedAt ?? .distantPast) < (rows[$1].completedAt ?? .distantPast) }
     }
 
     func clear(userId: String) {
@@ -235,9 +250,10 @@ internal struct MergedClaimSource: ClaimReminderSource {
 /// The SDK confirms the newest open claims with the server's stored status
 /// (`GET /transactions/{id}/status`, a read the conversion poller keeps within a minute), so a
 /// completion that landed after the sheet closed ends the reminder. Never `verify=true`: that
-/// fetches a partner's whole report per call. Bounded (S-SCALE): the newest few open claims, each
-/// at most once per interval, never past its window, a pause on 429, and only when the reminder
-/// looks or is tapped, never on its own timer.
+/// fetches a partner's whole report per call. Bounded (S-SCALE): the newest few open claims, and
+/// apart from them a few claims a Yes ended (`confirmCompletions`), each at most once per interval,
+/// never past its window, a pause on 429, and only when a gate looks or a reminder is tapped, never
+/// on its own timer.
 @MainActor
 internal final class ClaimStatusCheck {
     /// Every bound in one place.
@@ -262,6 +278,12 @@ internal final class ClaimStatusCheck {
     static let completed: Set<String> = ["verified", "final_granted"]
 
     static let shared = makeLive(transactions: { Encore.shared.services?.transactions })
+
+    /// The live gates' ask about claims a Yes ended, for the configured SDK's current user.
+    static let confirmLive: @MainActor () async -> Void = {
+        guard let userId = Encore.shared.services?.user.currentUserId else { return }
+        await shared.confirmCompletions(.shared, userId: userId)
+    }
 
     /// The live check over the configured SDK's transactions. Always the stored status: the
     /// request never carries `verify=true`.
@@ -311,7 +333,30 @@ internal final class ClaimStatusCheck {
         let open = log.entries(userId: userId).filter { row in
             !row.finished && row.transactionId.map { !dismissed.contains($0) && !Self.exempt($0) } ?? false
         }.prefix(bounds.maxPerCheck)
-        let due = open.filter { isDue($0) }.compactMap(\.transactionId)
+        await ask(Array(open), log: log, userId: userId)
+    }
+
+    /// Before an `afterComplete` gate reads the log: the claims a Yes ended that the server has not
+    /// answered, so a later verified completes them. They stay until it answers, so the least
+    /// recently asked go first (newest among ties) and none starves. Own slots, same bounds.
+    func confirmCompletions(_ log: ClaimLog, userId: String) async {
+        let awaiting = log.entries(userId: userId).filter { row in
+            row.awaitingCompletion == true && row.transactionId.map { !Self.exempt($0) } ?? false
+        }
+        let order = awaiting.enumerated().sorted { a, b in
+            switch (a.element.transactionId.flatMap { checkedAt[$0] }, b.element.transactionId.flatMap { checkedAt[$0] }) {
+            case (nil, nil): return a.offset < b.offset
+            case (nil, _): return true
+            case (_, nil): return false
+            case let (x?, y?): return x != y ? x < y : a.offset < b.offset
+            }
+        }.map(\.element)
+        await ask(Array(order.prefix(bounds.maxPerCheck)), log: log, userId: userId)
+    }
+
+    /// One round over `rows`, those due asked one after another, waited for at most `refreshWait`.
+    private func ask(_ rows: [ClaimLogEntry], log: ClaimLog, userId: String) async {
+        let due = rows.filter { isDue($0) }.compactMap(\.transactionId)
         guard !due.isEmpty else { return }
         // Asked now, before any suspension, so a refresh meanwhile never asks one twice.
         for id in due { checkedAt[id] = now() }

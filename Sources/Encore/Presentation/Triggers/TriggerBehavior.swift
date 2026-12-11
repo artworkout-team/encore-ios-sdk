@@ -13,6 +13,8 @@ internal enum TriggerBehaviorStep: Sendable, Equatable {
     case values([String])
     /// A pinnable layout name (`reminderLayout`).
     case layout
+    /// An array of pinnable layout names, of a count in range (`daySequence`). Server-only: never resolved.
+    case layoutList(ClosedRange<Int>)
     /// A JSON integer in range, resolved as its string (the backend's `days` kind).
     case integer(ClosedRange<Int>, default: Int)
 }
@@ -31,6 +33,9 @@ internal enum TriggerBehavior {
             "ifIgnored": .values(["none", "autoOpen", "preview"]),
             "ignoredAfterDays": .integer(1...30, default: 2),
             "ignoredMaxNudges": .integer(1...3, default: 1),
+            // The day rotation: server-only (the server picks the day's layout), listed so the shared data matches.
+            "daySequence": .layoutList(1...14),
+            "dayAfterLast": .values(["loop", "hold"]),
         ],
         "claimReminder": ["afterComplete": .values(["hide", "thanks"])],
         // The app's own view (the custom-UI handle): rules only, no look.
@@ -57,13 +62,17 @@ internal enum TriggerBehavior {
     /// The look's behavior with every step's default filled in; an unknown step, a value a step does not
     /// allow and anything not an object are skipped (as Android's `TriggerBehavior.resolved`).
     static func resolved(_ behavior: JSONValue?, trigger: String) -> [String: String] {
-        let allowed = steps[trigger] ?? [:]
+        resolved(behavior, steps: steps[trigger] ?? [:])
+    }
+
+    /// ``resolved(_:trigger:)`` over one trigger's `steps`.
+    static func resolved(_ behavior: JSONValue?, steps allowed: [String: TriggerBehaviorStep]) -> [String: String] {
         var out: [String: String] = [:]
         for (step, kind) in allowed {
             switch kind {
             case .values(let values): if let first = values.first { out[step] = first }
             case .integer(_, let fallback): out[step] = String(fallback)
-            case .layout: continue
+            case .layout, .layoutList: continue
             }
         }
         guard case .object(let entries)? = behavior else { return out }
@@ -95,6 +104,13 @@ internal enum TriggerBehavior {
         for step in entries.keys.sorted() {
             guard let allowed = steps[step] else {
                 return TriggerUnrenderable(path: "behavior.\(step)", detail: "not a step this trigger has")
+            }
+            if case .layoutList(let range) = allowed {
+                guard case .array(let names)? = entries[step], range.contains(names.count),
+                      names.allSatisfy({ if case .string(let name) = $0 { return isPinnableLayout(name) } else { return false } }) else {
+                    return TriggerUnrenderable(path: "behavior.\(step)", detail: "expected \(range.lowerBound) to \(range.upperBound) pinnable layouts")
+                }
+                continue
             }
             if case .integer(let range, _) = allowed {
                 guard case .number(let number)? = entries[step], integer(number, in: range) != nil else {

@@ -39,6 +39,8 @@ enum SDUIActionType: String, Decodable, CaseIterable {
 enum SDUIActionTrigger {
     case tap
     case onEnter
+    /// A completion (`onComplete`) or a timer (`after`): the flow moved on by itself.
+    case flow
 }
 
 /// Action configuration for buttons - supports both simple actions and parameterized actions
@@ -48,11 +50,17 @@ struct SDUIAction: Decodable {
     var setValueKey: String?    // For setValue action: the key to set
     var setValueValue: String?  // For setValue action: the value to set
     var onSuccessState: String? // For triggerIAP action: state to transition to on success
+    /// For claimOffer: the state to go to when the claim can't run (claims off, refused, or it failed to start).
+    /// Lenient: anything but a string reads as absent.
+    var onFailureState: String?
     var onCancelAction: String? // For triggerIAP action: "close" to dismiss, or state name to transition to
     var targetKey: String?      // For selectOffer / setOfferIndex: the context.values key to write the selected offer id into (default "selectedOfferId")
     var offerIndex: Int?        // For setOfferIndex: the absolute display index to move to
     var offerIndexDelta: Int?   // For setOfferIndex: how far to move from the focused index, clamped to the list
     var promoteToIndex: Int?    // For selectOffer: move the chosen offer to this display position, clamped
+    /// For claimOffer in a `forEach` row: select the row's offer before claiming, so the screens after it name that offer.
+    /// Opt-in; absent keeps the selection where it was.
+    var selectRow: Bool?
     /// For setValue: resolve this instead of the literal `setValueValue`, so a
     /// chip can write the category it is iterating. A ref that resolves to
     /// nothing writes nothing, rather than falling back to the literal.
@@ -63,6 +71,10 @@ struct SDUIAction: Decodable {
     var urlAttribute: SDUIOfferAttribute?
     /// For `trigger`: which part of the trigger was tapped.
     var target: String?
+    /// A beat played when the action runs (Phase 0). An unknown kind is ignored, never a decode failure.
+    var haptic: SDUIHaptic?
+    /// For setState on a sheet: how the screens change (sheet motion, layer 3).
+    var transition: SDUIStateTransitionSpec?
     
     // Convenience initializers for simple actions
     static let close = SDUIAction(type: .close)
@@ -142,19 +154,23 @@ struct SDUIAction: Decodable {
         self.setValueKey = try container.decodeIfPresent(String.self, forKey: .setValueKey)
         self.setValueValue = try container.decodeIfPresent(String.self, forKey: .setValueValue)
         self.onSuccessState = try container.decodeIfPresent(String.self, forKey: .onSuccessState)
+        self.onFailureState = try? container.decodeIfPresent(String.self, forKey: .onFailureState)
         self.onCancelAction = try container.decodeIfPresent(String.self, forKey: .onCancelAction)
         self.targetKey = try container.decodeIfPresent(String.self, forKey: .targetKey)
         self.offerIndex = try container.decodeIfPresent(Int.self, forKey: .offerIndex)
         self.offerIndexDelta = try container.decodeIfPresent(Int.self, forKey: .offerIndexDelta)
         self.promoteToIndex = try container.decodeIfPresent(Int.self, forKey: .promoteToIndex)
+        self.selectRow = try container.decodeIfPresent(Bool.self, forKey: .selectRow)
         self.setValueRef = try container.decodeIfPresent(SDUIValueRef.self, forKey: .setValueRef)
         self.urlAttribute = try container.decodeIfPresent(SDUIOfferAttribute.self, forKey: .urlAttribute)
         self.target = try container.decodeIfPresent(String.self, forKey: .target)
+        self.haptic = try? container.decodeIfPresent(SDUIHaptic.self, forKey: .haptic)
+        self.transition = try container.decodeIfPresent(SDUIStateTransitionSpec.self, forKey: .transition)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case type, setState, setValueKey, setValueValue, onSuccessState, onCancelAction, targetKey
-        case offerIndex, offerIndexDelta, promoteToIndex, setValueRef, urlAttribute, target
+        case type, setState, setValueKey, setValueValue, onSuccessState, onFailureState, onCancelAction, targetKey
+        case offerIndex, offerIndexDelta, promoteToIndex, selectRow, setValueRef, urlAttribute, target, haptic, transition
     }
 
     init(type: SDUIActionType, setState: String? = nil, setValueKey: String? = nil, setValueValue: String? = nil, onSuccessState: String? = nil, onCancelAction: String? = nil, targetKey: String? = nil, offerIndex: Int? = nil, offerIndexDelta: Int? = nil, promoteToIndex: Int? = nil, setValueRef: SDUIValueRef? = nil, urlAttribute: SDUIOfferAttribute? = nil) {

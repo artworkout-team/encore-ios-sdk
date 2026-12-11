@@ -19,6 +19,8 @@ import CoreGraphics
     case giftCard
     /// The plain card, "Your gift is still waiting".
     case stillWaiting
+    /// A half-width tile sized by its aspect ratio, drawing the app's host state (a ring while locked).
+    case tile
 }
 
 /// The layouts `/config` can serve. A layout this SDK does not know draws its served tree with the
@@ -72,7 +74,9 @@ internal struct GiftsButtonStrings: Sendable, Equatable {
     }
 
     /// Keys GiftsButton fills itself; a look string of the same name is ignored (V-4).
-    static let hostKeys: Set<String> = ["layout", "icon", "appIconUrl", "offerLogos", "offerLogosA", "offerLogosB", "offerCount", "perk", "isNew"]
+    static let hostKeys: Set<String> = [
+        "layout", "icon", "appIconUrl", "offerLogos", "offerLogosA", "offerLogosB", "offerCount", "perk", "isNew", "hostStatus", "hostPercent",
+    ]
 
     private let resolved: [String: String]
     private let english: [String: String]
@@ -88,9 +92,14 @@ internal struct GiftsButtonStrings: Sendable, Equatable {
 
     /// The look's `${key}` values: every resolved string filled in one pass with `publisher`
     /// (``TriggerValues/publisher(mount:defaults:)``), plus the layout drawn.
-    /// `overrides` (the DEBUG demo's text edits) replace strings before the fill.
-    func values(layout: GiftsButtonServedLayout, publisher: [String: String] = [:], overrides: [String: String] = [:]) -> [String: String] {
-        var values = TriggerValues.filled(resolved.merging(overrides) { _, edit in edit }, english: english, publisher: publisher, hostKeys: Self.hostKeys)
+    /// `overrides` (the DEBUG demo's text edits) replace strings before the fill; `host` (the app's host
+    /// state keys) fills too, so a look string can speak `${hostPercent}`.
+    func values(
+        layout: GiftsButtonServedLayout, publisher: [String: String] = [:], overrides: [String: String] = [:], host: [String: String] = [:]
+    ) -> [String: String] {
+        var values = TriggerValues.filled(
+            resolved.merging(overrides) { _, edit in edit }, english: english, publisher: publisher, host: host, hostKeys: Self.hostKeys
+        )
         values["layout"] = layout.rawValue
         return values
     }

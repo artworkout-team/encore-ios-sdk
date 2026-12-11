@@ -1,6 +1,6 @@
 // Sources/Encore/Core/Canonical/Analytics/Models/OfferEvents+Outbox.swift
 //
-// Outbox job factories for presentation diagnostic events.
+// Outbox job factories for presentation diagnostic events and the daily heartbeat.
 // Routes through POST /events (analytics-api → BigQuery) with reliable outbox
 // delivery, mirroring `Experiment+Outbox.swift`. Used by
 // `OfferSheetCoordinator` to guarantee delivery of native-entry and
@@ -108,6 +108,13 @@ extension OutboxJob {
         )
     }
 
+    /// `sdk_daily_active`: through the outbox so it survives offline and process death; the day counts as sent once this enqueue succeeds.
+    static func dailyActive(_ event: DailyActiveEvent, distinctId: String) -> OutboxJob {
+        var extra: [String: Any] = [:]
+        if let previous = event.previousDayLaunches { extra["previous_day_launches"] = previous }
+        return analyticsDiagnostic(eventName: DailyActiveEvent.eventName, distinctId: distinctId, extraProperties: extra)
+    }
+
     // MARK: - Shared builder
 
     /// Builds an analytics-api (`.olap`) outbox job for a diagnostic event,
@@ -129,9 +136,12 @@ extension OutboxJob {
         if let appAccountId = userManager?.appAccountId {
             properties["app_account_id"] = appAccountId
         }
+        properties.merge(WrapperIdentity.fields) { own, _ in own }
         for (key, value) in extraProperties {
             properties[key] = value
         }
+        PresentationSequence.stamp(&properties)
+        PresentationRequestIds.stamp(&properties)
 
         let body = DTO.Analytics.IngestEvent(
             event_id: eventId,

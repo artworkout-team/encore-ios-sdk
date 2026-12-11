@@ -1,37 +1,17 @@
-//
-//  Appearance.swift
-//  Encore
-//
-//  Semantic color token system for per-app theming in SDUI variants.
-//  Variant JSON references colors by role (e.g. `.accent`, `.background`)
-//  instead of raw hex, so the same variant renders in each host app's brand
-//  without touching the JSON.
-//
+// Colour tokens for SDUI variants: variant JSON names a role (`.accent`, `.background`) instead of a hex,
+// so one variant renders in each app's brand. Resolution rules: docs/architecture/appearance.md.
 
 import SwiftUI
 
 // MARK: - Appearance Color Tokens
 
-/// Semantic color roles for SDUI variants.
-///
-/// Encore theme tokens, distinct from Apple semantics in `SDUISemanticColor`.
-/// Filled from the placement's `AppearanceConfig` and the server's accent colours.
-///
-/// **Add a new token by:**
-/// 1. Adding the case here.
-/// 2. Adding a stored property to `Appearance`.
-/// 3. Adding the case to `Appearance.color(for:)`.
-/// 4. Providing a default in `Appearance.default`.
-/// 5. Wiring its source (`AppearanceConfig` or `UIValues`) in `Appearance.init(from:overrides:)`.
-///
-/// Renaming a case is a breaking change for every shipped variant JSON that
-/// references it — treat this enum as a stable public contract.
+/// Encore theme tokens (Apple semantics are `SDUISemanticColor`), filled from the placement's `AppearanceConfig`
+/// and the server's accents. A stable contract: renaming a case breaks every shipped variant that names it.
 enum SDUIAppearanceColor: String, Decodable {
     /// Primary brand colour for CTAs and selected states: placement `accentColor`, else the server accent.
     case accent
 
-    /// Foreground color (text, icons) that sits on top of `.accent`.
-    /// Must read legibly at AA contrast against `.accent`. Default: white.
+    /// Text and icons on `.accent`: `onAccentColor` with a code accent, else black or white on it, else white.
     case onAccent
 
     /// Secondary accent used for title highlights — e.g. the "for free" run
@@ -80,7 +60,7 @@ enum SDUIAppearanceColor: String, Decodable {
         let raw = try decoder.singleValueContainer().decode(String.self)
         // Trigger-only tokens fail like any unknown token outside a trigger mount.
         guard let token = SDUIAppearanceColor(rawValue: raw),
-              !Self.triggerOnly.contains(token) || (decoder.userInfo[.sduiTriggerMount] as? Bool) == true else {
+              !Self.triggerOnly.contains(token) || decoder.isTriggerMount else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown appearance token \(raw)"))
         }
         self = token
@@ -120,6 +100,9 @@ final class Appearance: Equatable, Sendable {
     let track: Color?
     /// The publisher's `backgroundEndColor` (trigger mounts only); unset, `backgroundEnd` is the background.
     let backgroundEnd: Color?
+    /// Text drawn in `.accent` (a highlight, a text colour): an opaque code accent under 2:1 on the background,
+    /// shaded to read 3:1. Nil for any other accent, which text then takes as it is.
+    let accentText: Color?
 
     static func == (lhs: Appearance, rhs: Appearance) -> Bool {
         lhs === rhs
@@ -156,12 +139,7 @@ final class Appearance: Equatable, Sendable {
         }
     }
 
-    /// Neutral default palette — used when no `UIValues` are available (zero
-    /// network, test environments) and as per-token fallback for tokens the
-    /// backend has not yet filled in.
-    ///
-    /// The accent color defaults to Encore's brand purple so the SDK has a
-    /// sensible look out of the box before any host-app configuration.
+    /// The palette with nothing from the server or the app, and the per-token fallback: Encore purple accent.
     static let `default` = Appearance(
         accent:       Color(hex: "#6743F5"),
         onAccent:     .white,
@@ -179,18 +157,28 @@ final class Appearance: Equatable, Sendable {
     init(from uiValues: UIValues?, overrides: AppearanceConfig? = nil) {
         let fallback = Appearance.default
         let serverAccent = uiValues?.accentColor.flatMap { Color(hex: $0) }
-        let accentOverride = AppearanceHex.parseField(overrides?.accentColor, name: "accentColor")?.color
-        self.accent = accentOverride ?? serverAccent ?? fallback.accent
-        self.onAccent = fallback.onAccent
+        let accentOverride = AppearanceHex.parseField(overrides?.accentColor, name: "accentColor")
+        self.accent = accentOverride?.color ?? serverAccent ?? fallback.accent
+        // An accent from code gets ink that reads on it: the app's own, else black or white by contrast
+        // (white on a translucent one, whose drawn colour depends on what is under it). Ink alone is ignored:
+        // it was picked for that accent, not for the portal's or the default one.
+        if let accentOverride {
+            self.onAccent = AppearanceHex.parseField(overrides?.onAccentColor, name: "onAccentColor")?.color
+                ?? (accentOverride.a == 255 ? accentOverride.contrastingInk.color : fallback.onAccent)
+        } else {
+            self.onAccent = fallback.onAccent
+        }
         self.accentTitle = uiValues?.accentTitleColor.flatMap { Color(hex: $0) } ?? fallback.accentTitle
         self.error = fallback.error
         self.inkOnAccent = nil
         self.secondary = nil
         self.track = nil
         self.backgroundEnd = nil
+        let backgroundOverride = AppearanceHex.parseField(overrides?.backgroundColor, name: "backgroundColor")
+        let accentText = accentOverride.flatMap { Self.accentText($0, on: backgroundOverride) }
 
         // Web derives surface/border/muted from background + text (web-sdk styles.ts).
-        guard let background = AppearanceHex.parseField(overrides?.backgroundColor, name: "backgroundColor") else {
+        guard let background = backgroundOverride else {
             self.background = fallback.background
             self.onBackground = fallback.onBackground
             self.surface = fallback.surface
@@ -198,18 +186,72 @@ final class Appearance: Equatable, Sendable {
             self.border = fallback.border
             self.muted = fallback.muted
             self.themesSemantics = false
+            self.accentText = accentText
             return
         }
-        let text = AppearanceHex.parseField(overrides?.textColor, name: "textColor") ?? background.contrastingInk
+        let textOverride = AppearanceHex.parseField(overrides?.textColor, name: "textColor")
+        let text = textOverride ?? background.contrastingInk
         let backgroundColor = background.color
         let textColor = text.color
         self.background = backgroundColor
         self.onBackground = textColor
         self.onSurface = textColor
         self.muted = textColor.opacity(0.6)
-        self.surface = backgroundColor.sduiMixed(with: textColor, amount: 0.05)
+        let surface = Self.surfaceOverride(overrides?.surfaceColor, on: background, textIsTheApps: textOverride != nil)
+        self.surface = surface?.color ?? backgroundColor.sduiMixed(with: textColor, amount: 0.05)
+        if let surface, let accentOverride, let shaded = Self.cardAccentText(accentOverride, on: background, surface: surface) {
+            self.accentText = shaded
+        } else {
+            self.accentText = accentText
+        }
         self.border = backgroundColor.sduiMixed(with: textColor, amount: 0.10)
         self.themesSemantics = true
+    }
+
+    /// The default canvas, `systemGroupedBackground`: light, dark, and dark on an elevated sheet.
+    static let canvas = (
+        light: AppearanceHex.RGBA(r: 0xF2, g: 0xF2, b: 0xF7, a: 255),
+        dark: AppearanceHex.RGBA(r: 0, g: 0, b: 0, a: 255),
+        darkElevated: AppearanceHex.RGBA(r: 0x1C, g: 0x1C, b: 0x1E, a: 255)
+    )
+
+    /// The app's card colour, or nil to derive it. Without a `textColor` the text is black or white for the
+    /// background, so a card that would take the other ink (as drawn over the background) is ignored with one
+    /// warning: its text would not read. With a `textColor`, the app's pair is used as given.
+    private static func surfaceOverride(
+        _ value: String?, on background: AppearanceHex.RGBA, textIsTheApps: Bool
+    ) -> AppearanceHex.RGBA? {
+        guard let value, let surface = AppearanceHex.parseField(value, name: "surfaceColor") else { return nil }
+        if textIsTheApps || surface.over(background).contrastingInk == background.contrastingInk { return surface }
+        Logger.warn(.presentation, "[APPEARANCE] Ignoring surfaceColor \"\(value.prefix(32))\": text derived from backgroundColor does not read on it; set textColor")
+        return nil
+    }
+
+    /// Text in the accent also reads on the cards, when they sit on the same side of the 0.179 split as an opaque
+    /// background: shading further toward that ink only raises its contrast with the background too.
+    private static func cardAccentText(
+        _ accent: AppearanceHex.RGBA, on background: AppearanceHex.RGBA, surface: AppearanceHex.RGBA
+    ) -> Color? {
+        guard accent.a == 255, background.a == 255 else { return nil }
+        let drawn = surface.over(background)
+        guard drawn.contrastingInk == background.contrastingInk else { return nil }
+        return accent.readable(on: background).readable(on: drawn).color
+    }
+
+    private static func accentText(_ accent: AppearanceHex.RGBA, on background: AppearanceHex.RGBA?) -> Color? {
+        guard accent.a == 255 else { return nil }
+        if let background, background.a == 255 { return accent.readable(on: background).color }
+        return Color(accentTextOnCanvas(accent))
+    }
+
+    /// `accent` readable on the default canvas, resolved with the traits `systemGroupedBackground` resolves with.
+    static func accentTextOnCanvas(_ accent: AppearanceHex.RGBA) -> UIColor {
+        let light = UIColor(accent.readable(on: canvas.light).color), dark = UIColor(accent.readable(on: canvas.dark).color)
+        let darkElevated = UIColor(accent.readable(on: canvas.darkElevated).color)
+        return UIColor { traits in
+            guard traits.userInterfaceStyle == .dark else { return light }
+            return traits.userInterfaceLevel == .elevated ? darkElevated : dark
+        }
     }
 
     /// Apple semantic colour, mapped onto a token when `themesSemantics` is on.
@@ -240,7 +282,8 @@ final class Appearance: Equatable, Sendable {
         inkOnAccent: Color? = nil,
         secondary: Color? = nil,
         track: Color? = nil,
-        backgroundEnd: Color? = nil
+        backgroundEnd: Color? = nil,
+        accentText: Color? = nil
     ) {
         self.accent = accent
         self.onAccent = onAccent
@@ -257,6 +300,7 @@ final class Appearance: Equatable, Sendable {
         self.secondary = secondary
         self.track = track
         self.backgroundEnd = backgroundEnd
+        self.accentText = accentText
     }
 }
 
@@ -293,6 +337,34 @@ extension EnvironmentValues {
     var sduiColorValues: [String: String] {
         get { self[SDUIColorValuesKey.self] }
         set { self[SDUIColorValuesKey.self] = newValue }
+    }
+}
+
+/// SwiftUI environment carrying the active render `SDUIContext` and the
+/// current row `Offer`, for the modifiers that render a sub-element themselves
+/// (a `rotation3D` back face). Set per element in the renderer's `body`. The
+/// style's `overlay` and `backgroundElement` render in the renderer instead, so
+/// ordinary elements never read this and a new value invalidates none of them.
+@available(iOS 17.0, *)
+struct SDUIRenderEnvironment {
+    weak var context: SDUIContext?
+    var offer: Offer?
+    /// The `categories` chip in scope, for the detached renderers.
+    var category: String?
+    /// The `instructions` step in scope, for the same detached renderers.
+    var instructionStep: Instruction?
+}
+
+@available(iOS 17.0, *)
+private struct SDUIRenderEnvironmentKey: EnvironmentKey {
+    static let defaultValue = SDUIRenderEnvironment()
+}
+
+@available(iOS 17.0, *)
+extension EnvironmentValues {
+    var sduiRenderEnvironment: SDUIRenderEnvironment {
+        get { self[SDUIRenderEnvironmentKey.self] }
+        set { self[SDUIRenderEnvironmentKey.self] = newValue }
     }
 }
 
@@ -347,6 +419,20 @@ extension EnvironmentValues {
     }
 }
 
+/// The enclosing offer carousel's card frames; nil outside one, and reset by every nested scroll view.
+@available(iOS 17.0, *)
+private struct SDUIOfferCardFramesKey: EnvironmentKey {
+    static let defaultValue: SDUIOfferCardFrames? = nil
+}
+
+@available(iOS 17.0, *)
+extension EnvironmentValues {
+    var sduiOfferCardFrames: SDUIOfferCardFrames? {
+        get { self[SDUIOfferCardFramesKey.self] }
+        set { self[SDUIOfferCardFramesKey.self] = newValue }
+    }
+}
+
 /// Whether an enclosing offer row OWNS the impression decision for this offer.
 ///
 /// True for every offer row, including a silenced one. A creative inside a row
@@ -362,6 +448,20 @@ extension EnvironmentValues {
     var sduiInsideOfferRow: Bool {
         get { self[SDUIInsideOfferRowKey.self] }
         set { self[SDUIInsideOfferRowKey.self] = newValue }
+    }
+}
+
+/// Whether the offer row this element sits in prints its advertiser's name, so its offer images stay silent.
+@available(iOS 17.0, *)
+private struct SDUIRowDrawsAdvertiserNameKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+@available(iOS 17.0, *)
+extension EnvironmentValues {
+    var sduiRowDrawsAdvertiserName: Bool {
+        get { self[SDUIRowDrawsAdvertiserNameKey.self] }
+        set { self[SDUIRowDrawsAdvertiserNameKey.self] = newValue }
     }
 }
 

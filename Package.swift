@@ -5,7 +5,7 @@ import PackageDescription
 let package = Package(
     name: "Encore",
     platforms: [
-        .iOS(.v15),
+        .iOS(.v14),
         .macOS(.v12),
     ],
     products: [

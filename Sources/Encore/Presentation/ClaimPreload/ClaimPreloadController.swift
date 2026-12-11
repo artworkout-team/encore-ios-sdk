@@ -2,6 +2,7 @@
 // created and loaded once AFTER the transaction starts, and the reveal rule.
 // A steps-screen preload builds the same controller before the Continue tap, off screen.
 
+import Combine
 import SwiftUI
 import WebKit
 
@@ -12,6 +13,9 @@ import WebKit
 @MainActor
 @available(iOS 17.0, *)
 final class ClaimPreloadController: ObservableObject, Identifiable {
+    /// Declared, so the default getter never reflects over this class's fields.
+    nonisolated(unsafe) let objectWillChange = ObservableObjectPublisher()
+
 
     enum Phase: Equatable {
         /// Claim screen up, transaction in flight, no web view yet.
@@ -75,21 +79,21 @@ final class ClaimPreloadController: ObservableObject, Identifiable {
     let content: Content
     /// The tapped campaign, so an abandoned claim can still name it on the funnel.
     let offerId: String?
-    @Published private(set) var phase: Phase = .claiming
+    @DirectPublished private(set) var phase: Phase = .claiming
     /// Nil until `load(_:)`. Never built before the transaction returns.
     private(set) var webView: WKWebView?
     /// The host the browser chrome shows; follows redirects.
-    @Published private(set) var currentHost: String?
+    @DirectPublished private(set) var currentHost: String?
     /// The chrome's lock is shown only for https; follows redirects with the host.
-    @Published private(set) var isSecure = false
+    @DirectPublished private(set) var isSecure = false
     /// The cap passed with no transaction yet: the claim screen offers an ×.
-    @Published private(set) var canEscape = false
+    @DirectPublished private(set) var canEscape = false
     /// The user left through that ×. A late transaction must not load anything.
     private(set) var isAbandoned = false
     /// Torn down (failed start, cooldown, abandon or close). Never loads after this.
     private(set) var isCancelled = false
     /// Set for a steps-screen preload until the claim confirms it.
-    @Published private(set) var handover: Handover
+    @DirectPublished private(set) var handover: Handover
 
     var onTrackingEvent: SafariTrackingHandler?
     /// The page left for the system (App Store, a deep link). Its navigation is cancelled,
@@ -150,11 +154,7 @@ final class ClaimPreloadController: ObservableObject, Identifiable {
                 view.stopLoading()
                 view.removeFromSuperview()
             }
-            if Thread.isMainThread {
-                MainActor.assumeIsolated(unpark)
-            } else {
-                DispatchQueue.main.async { MainActor.assumeIsolated(unpark) }
-            }
+            MainDelivery.run(unpark)
         }
     }
 
@@ -528,12 +528,11 @@ final class ClaimPreloadController: ObservableObject, Identifiable {
 
     // MARK: - Web view
 
-    /// The claim page's own persistent website data store. Fixed, so advertiser sign-ins survive
-    /// from one claim to the next, and never the host app's `.default()` store: the app can't read
-    /// the advertiser's cookies, and none of the app's cookies go out with the click. That is the
-    /// isolation SFSafariViewController gives the other presentations. (Everything here is
-    /// iOS 17+, where `WKWebsiteDataStore(forIdentifier:)` exists.)
-    static let claimPageStoreIdentifier = UUID(uuidString: "6B1C5E0A-3F2D-4C8E-9A71-5D2E8F4B7C13")!
+    /// The claim page's own persistent data store (iOS 17+), never the host's `.default()`, so no cookies cross.
+    /// Fixed, so advertiser sign-ins survive between claims. It is 6B1C5E0A-3F2D-4C8E-9A71-5D2E8F4B7C13, as bytes.
+    static let claimPageStoreIdentifier = UUID(uuid: (
+        0x6B, 0x1C, 0x5E, 0x0A, 0x3F, 0x2D, 0x4C, 0x8E, 0x9A, 0x71, 0x5D, 0x2E, 0x8F, 0x4B, 0x7C, 0x13
+    ))
 
     static func makeDefaultWebView() -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -547,6 +546,8 @@ final class ClaimPreloadController: ObservableObject, Identifiable {
 
 // MARK: - Navigation observer
 
+// WebKit calls these delegate methods on the main thread, so assumeIsolated cannot trap here.
+// swiftlint:disable no_assume_isolated
 /// Navigation and UI delegate held by the controller; weak back-reference, no cycle.
 @available(iOS 17.0, *)
 private final class NavigationObserver: NSObject, WKNavigationDelegate, WKUIDelegate {
@@ -556,12 +557,12 @@ private final class NavigationObserver: NSObject, WKNavigationDelegate, WKUIDele
         self.owner = owner
     }
 
-    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation?) {
         guard let url = webView.url else { return }
         MainActor.assumeIsolated { owner?.didRedirect(to: url) }
     }
 
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
         let url = webView.url
         MainActor.assumeIsolated { owner?.didCommit(url: url) }
     }
@@ -570,18 +571,18 @@ private final class NavigationObserver: NSObject, WKNavigationDelegate, WKUIDele
         MainActor.assumeIsolated { owner?.webContentProcessDidTerminate() }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
         let url = webView.url
         MainActor.assumeIsolated { owner?.pageDidSettle(url: url, success: true) }
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: Error) {
         guard !ClaimPreloadController.isSupersededNavigation(error) else { return }
         let url = webView.url
         MainActor.assumeIsolated { owner?.pageDidSettle(url: url, success: false) }
     }
 
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: Error) {
         guard !ClaimPreloadController.isSupersededNavigation(error) else { return }
         let url = webView.url
         MainActor.assumeIsolated { owner?.pageDidSettle(url: url, success: false) }
@@ -666,3 +667,4 @@ private final class NavigationObserver: NSObject, WKNavigationDelegate, WKUIDele
         webView.configuration.urlSchemeHandler(forURLScheme: scheme) != nil
     }
 }
+// swiftlint:enable no_assume_isolated

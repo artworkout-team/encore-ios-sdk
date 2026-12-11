@@ -78,7 +78,8 @@ internal final class MockHTTPClient: HTTPClientProtocol {
     private func mockOffersSearch<T: Decodable>() throws -> T {
         switch mockScenario {
         case .successWithOffer, .userDeclinedOffers:
-            return try JSONCoding.decoder.decode(T.self, from: MockData.Offers.sample())
+            let sample = MockData.Offers.sample()
+            return try JSONCoding.decoder.decode(T.self, from: SDUIDevConfig.fixtureOffersResponse(template: sample) ?? sample)
             
         case .noOfferAvailable:
             return try JSONCoding.decoder.decode(T.self, from: MockData.Offers.empty())

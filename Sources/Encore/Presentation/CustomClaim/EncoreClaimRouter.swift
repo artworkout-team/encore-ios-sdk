@@ -23,7 +23,7 @@ internal enum AfterClaim: String, Sendable, CaseIterable {
     static let reminderLayoutKey = "reminderLayout"
 }
 
-/// What a gifts spot does once the user completes a claim (verified, granted or self-reported); a rule, never the app's.
+/// What a gifts spot does once the user completes a claim (verified or granted, never a self-report); a rule, never the app's.
 internal enum AfterComplete: String, Sendable, CaseIterable {
     /// Stay the gifts button while the sheet has offers.
     case gifts
@@ -51,6 +51,9 @@ internal struct TriggerSlotState: Equatable {
 
 @MainActor
 internal final class EncoreClaimRouter: ObservableObject, TriggerHosting {
+    /// Declared, so the default getter never reflects over this class's fields.
+    nonisolated(unsafe) let objectWillChange = ObservableObjectPublisher()
+
     enum Showing: Equatable {
         /// Waiting for the reminder's first answer, so the gifts button never flashes in first.
         case nothing
@@ -62,10 +65,10 @@ internal final class EncoreClaimRouter: ObservableObject, TriggerHosting {
     let reminder: TriggerHosting
     /// Whether a host may load: one `/config` per screen open in the common case. The on-device
     /// claim log picks the host at mount; the other stays dormant (renders and fetches nothing).
-    @Published private(set) var giftsActive: Bool
-    @Published private(set) var reminderActive: Bool
-    @Published private(set) var showing: Showing = .nothing
-    @Published private(set) var height: CGFloat = 0
+    @DirectPublished private(set) var giftsActive: Bool
+    @DirectPublished private(set) var reminderActive: Bool
+    @DirectPublished private(set) var showing: Showing = .nothing
+    @DirectPublished private(set) var height: CGFloat = 0
     private let hasOpenClaim: @MainActor () -> Bool
     /// The mount's placement, for the DEBUG trace.
     private let placement: String
@@ -106,14 +109,14 @@ internal final class EncoreClaimRouter: ObservableObject, TriggerHosting {
             .store(in: &cancellables)
         // A claim in any sheet: the reminder looks (woken if it was dormant), so the slot turns as the sheet closes.
         NotificationCenter.default.publisher(for: .encoreClaimLogDidChange)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.claimLogChanged() } }
+            .sink { [weak self] _ in MainDelivery.run { self?.claimLogChanged() } }
             .store(in: &cancellables)
         // A new user (or the first one, mounted before configure) may have an open claim of their own.
         Publishers.Merge(
             NotificationCenter.default.publisher(for: .encoreIdentityDidChange),
             NotificationCenter.default.publisher(for: .encoreDidConfigure)
         )
-        .sink { [weak self] _ in MainActor.assumeIsolated { self?.wakeReminderIfClaimed() } }
+        .sink { [weak self] _ in MainDelivery.run { self?.wakeReminderIfClaimed() } }
         .store(in: &cancellables)
         if claim, !waitsForView { armWaitCap() }
     }
@@ -276,6 +279,14 @@ internal final class EncoreClaimRouter: ObservableObject, TriggerHosting {
         set {
             gifts.publisherReward = newValue
             reminder.publisherReward = newValue
+        }
+    }
+
+    var sheetText: TriggerSheetText {
+        get { gifts.sheetText }
+        set {
+            gifts.sheetText = newValue
+            reminder.sheetText = newValue
         }
     }
 

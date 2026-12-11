@@ -59,6 +59,11 @@ internal class EntitlementManager {
         subscribeToLifecycle()
     }
     
+    #if DEBUG
+    /// Sees each refresh attempt, so a test can tell a turn-on asked for one.
+    nonisolated(unsafe) static var refreshObserverForTesting: (() -> Void)?
+    #endif
+
     private func subscribeToLifecycle() {
         Encore.shared.lifecycle?.didForeground
             .receive(on: DispatchQueue.main)
@@ -94,34 +99,35 @@ internal class EntitlementManager {
     
     /// Refreshes entitlements from the server.
     internal func refreshEntitlements() async throws {
+        #if DEBUG
+        Self.refreshObserverForTesting?()
+        #endif
         // Capture userId at request time to detect stale responses.
         // Race condition: if identify() is called mid-flight, this response is for the old user.
         let requestUserId = currentUserId
         let response = try await entitlementsRepository.getRemote(userId: requestUserId)
-        
-        guard requestUserId == currentUserId else {
-            Logger.debug(.entitlements, "Discarding stale refresh (user changed)")
-            return
-        }
-        
         // Server-authoritative: the response replaces local state wholesale.
-        // (The migration-era preservative merge was removed in 2.0.0.)
-        // Write on main thread to prevent races with UI reads
-        await MainActor.run { self.entitlements = response }
+        await apply(response, for: requestUserId, action: "refresh")
+    }
+
+    /// Checks the user and writes memory and disk in one main-actor step, where identify() and
+    /// reset() run: a user change in between must never store one user's grants for the next.
+    private func apply(_ response: Entitlements, for requestUserId: String, action: String) async {
+        await MainActor.run {
+            guard requestUserId == self.currentUserId else {
+                Logger.debug(.entitlements, "Discarding stale \(action) (user changed)")
+                return
+            }
+            self.entitlementsRepository.saveLocal(response)
+            self.entitlements = response
+        }
     }
     
     /// Revokes all entitlements for the current user.
     internal func revokeEntitlements() async throws {
         let requestUserId = currentUserId
         let response = try await entitlementsRepository.revokeRemote(userId: requestUserId)
-        
-        guard requestUserId == currentUserId else {
-            Logger.debug(.entitlements, "Discarding stale revoke (user changed)")
-            return
-        }
-        
-        // Write on main thread to prevent races with UI reads
-        await MainActor.run { self.entitlements = response }
+        await apply(response, for: requestUserId, action: "revoke")
         Logger.debug(.entitlements, "Revoked entitlements")
     }
     
@@ -134,6 +140,8 @@ internal class EntitlementManager {
         entitlements: Entitlements? = nil,
         at date: Date = Date()
     ) async {
+        // Off: answer from what is stored. A refused refresh would spend its once-per-expiry marker.
+        guard SDKSwitch.isOn else { return }
         let currentEntitlements = entitlements ?? self.entitlements
         
         guard let currentEntitlements else {

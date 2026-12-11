@@ -64,13 +64,16 @@ internal struct GiftsSpotTrigger: TriggerPlugin {
 
     // MARK: Gate and state
 
-    /// One gate for the spot: the bounded claim check first (its status checks run before the state
-    /// is read), then the sheet's offers (nothing without them), then the reminder's filter over that
+    /// One gate for the spot: the bounded claim checks first, open and Yes-ended at once (their status
+    /// checks run before the state is read), then the sheet's offers (nothing without them), then the reminder's filter over that
     /// same held set. An open claim wins over a completion (the shared cases' `stateWhenBoth`).
     func prepare(_ context: TriggerPrepareContext) async -> TriggerGate<GiftsSpotContent> {
-        let open = await reminder.source()?.openClaims() ?? []
+        // Both status checks at once, so the look waits once; the gate reads the log after both landed.
+        let reading = Task { await reminder.source()?.openClaims() ?? [] }
+        await gifts.environment.confirmCompletions()
+        let open = await reading.value
         let offers: TriggerSheetOffers
-        switch await gifts.prepare(context) {
+        switch await gifts.prepare(context, confirm: false) {
         case .show(let held): offers = held
         case .nothing: return .nothing
         case .notShown(let reason): return .notShown(reason: reason)
@@ -97,6 +100,9 @@ internal struct GiftsSpotTrigger: TriggerPlugin {
     }
     func completionKey(_ content: GiftsSpotContent) -> String? { content.completion }
 
+    /// As the gifts button's: every spot request carries the local date.
+    func localDate(now: Date) -> String? { gifts.localDate(now: now) }
+
     // MARK: Config
 
     func decode(_ template: GiftsSpotTemplate) -> GiftsSpotConfig? {
@@ -110,6 +116,13 @@ internal struct GiftsSpotTrigger: TriggerPlugin {
         switch config {
         case .gifts(let gifts): return self.gifts.unrenderable(gifts, settings: settings)
         case .reminder(let reminder): return self.reminder.unrenderable(reminder, settings: settings)
+        }
+    }
+
+    func presented(_ config: GiftsSpotConfig) -> TriggerPresented? {
+        switch config {
+        case .gifts(let gifts): return self.gifts.presented(gifts)
+        case .reminder(let reminder): return self.reminder.presented(reminder)
         }
     }
 
@@ -127,7 +140,7 @@ internal struct GiftsSpotTrigger: TriggerPlugin {
             let inSpot = TriggerPresentContext(
                 placement: context.placement, now: context.now, dismissed: context.dismissed, appearance: context.appearance,
                 settings: settings, portal: context.portal, values: context.values, stringOverrides: context.stringOverrides,
-                texts: context.texts
+                texts: context.texts, hostState: context.hostState
             )
             let offers = ClaimReminderContent(claims: content.claims, offers: content.offers)
             if let shown = reminder.present(offers, config: look, context: inSpot) {
@@ -164,6 +177,24 @@ internal struct GiftsSpotTrigger: TriggerPlugin {
     }
 
     func identityChanged() { gifts.identityChanged() }
+
+    /// Only the gifts button's own look locks; a reminder drawn in its spot taps as always.
+    func isHostLocked(_ model: GiftsSpotModel) -> Bool {
+        if case .gifts(let shown) = model { return gifts.isHostLocked(shown) }
+        return false
+    }
+
+    /// Only the gifts look's events carry the host status; the reminder's never do.
+    func carriesHostState(_ model: GiftsSpotModel) -> Bool {
+        if case .gifts = model { return true }
+        return false
+    }
+
+    /// A gate report before any look is read is the gifts mount's own.
+    func carriesHostState(config: GiftsSpotConfig?) -> Bool {
+        if case .reminder? = config { return false }
+        return true
+    }
 
     /// Only the gifts button's own look counts; the reminder drawn in its spot does not.
     func impressed(_ model: GiftsSpotModel, variant: TriggerVariant, placement: String, now: Date) {
@@ -203,9 +234,9 @@ extension TriggerPresentation {
     /// The same presentation over another model.
     func map<Other: Equatable>(_ transform: (Model) -> Other) -> TriggerPresentation<Other> {
         TriggerPresentation<Other>(
-            model: transform(model), height: height, maxWidth: maxWidth, contentKey: contentKey, eventFields: eventFields, dismissible: dismissible,
+            model: transform(model), height: height, maxWidth: maxWidth, aspectRatio: aspectRatio, contentKey: contentKey, eventFields: eventFields, dismissible: dismissible,
             refreshAt: refreshAt, regateAt: regateAt, staleAt: staleAt, autoTap: autoTap,
-            unrenderable: unrenderable, dismissAlso: dismissAlso
+            unrenderable: unrenderable, dismissAlso: dismissAlso, presented: presented, themes: themes
         )
     }
 }

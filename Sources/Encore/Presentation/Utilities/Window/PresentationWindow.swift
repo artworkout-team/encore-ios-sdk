@@ -95,6 +95,8 @@ internal enum PresentationWindow {
         overrideUserInterfaceStyle: UIUserInterfaceStyle = .unspecified,
         _ onDismiss: (() -> Void)? = nil
     ) -> UIWindow? {
+        // A presented trigger look gives way to the sheet.
+        containerYieldsToSheet()
         // Auto-clean stale window instead of bailing — prevents stuck states
         if window != nil {
             Logger.warn(.presentation, "Stale window detected — cleaning up")
@@ -113,6 +115,10 @@ internal enum PresentationWindow {
         // Store dismiss handler
         onDismissHandler = onDismiss
         
+        // Read before the overlay exists, so it is the host's window and not ours or another SDK's.
+        let appWindows = windowScene.windows.filter { $0.windowLevel == .normal }
+        let hostWindow = appWindows.first(where: \.isKeyWindow) ?? appWindows.first
+
         // Create overlay window
         let newWindow = UIWindow(windowScene: windowScene)
         // Set on the WINDOW, not via `.preferredColorScheme`: the SDUI palette
@@ -124,7 +130,7 @@ internal enum PresentationWindow {
         newWindow.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue + 1000)
         newWindow.backgroundColor = .clear
 
-        let sourceWindow = windowScene.windows.first(where: \.isKeyWindow)
+        let sourceWindow = hostWindow
         let sourceRootViewController = sourceWindow?.rootViewController
         let orientationMask = supportedInterfaceOrientationsFromInfoPlist()
             ?? UIApplication.shared.delegate?.application?(
@@ -233,12 +239,86 @@ internal enum PresentationWindow {
         hostingControllerToDismiss.dismiss(animated: true, completion: finish)
     }
     
+    // MARK: - Presented trigger looks
+
+    /// The window holding a presented trigger look's container (vocab §2.11), apart from the sheet's.
+    private(set) static var containerWindow: UIWindow?
+    private static var containerRemoved: (@MainActor () -> Void)?
+
+    /// Whether a presented trigger look is on screen.
+    static var isContainerPresented: Bool { containerWindow != nil }
+
+    /// Shows a presented trigger look over everything, as the sheet is shown. False with no window
+    /// scene or while a sheet is up (it never covers one). A sheet presenting later removes it.
+    static func presentContainer(_ container: TriggerContainer) -> Bool {
+        guard window == nil else { return false }
+        removeContainer(notify: false)
+        guard let windowScene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }) ?? UIApplication.shared.connectedScenes.first as? UIWindowScene else { return false }
+        let appWindows = windowScene.windows.filter { $0.windowLevel == .normal }
+        let overlay = UIWindow(windowScene: windowScene)
+        let hostWindow = appWindows.first(where: \.isKeyWindow) ?? appWindows.first
+        // The app's own style (a light-only app on a dark device), as an inline look inherits it.
+        overlay.overrideUserInterfaceStyle = hostWindow?.overrideUserInterfaceStyle ?? .unspecified
+        overlay.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue + 1000)
+        overlay.backgroundColor = .clear
+        let hosting = HostOrientationHostingController(rootView: container.view)
+        hosting.hostWindow = hostWindow
+        hosting.view.backgroundColor = .clear
+        // VoiceOver reads only the container while it is up.
+        hosting.view.accessibilityViewIsModal = true
+        overlay.rootViewController = hosting
+        overlay.isHidden = false
+        containerWindow = overlay
+        containerRemoved = container.onRemoved
+        UIAccessibility.post(notification: .screenChanged, argument: nil)
+        return true
+    }
+
+    /// Takes the container down at once, without telling its host (the host closed it).
+    static func closeContainer() {
+        removeContainer(notify: false)
+    }
+
+    /// An Encore sheet is about to show, in this window or over the app's own controller: the
+    /// container goes, and its host falls back to its slot.
+    static func containerYieldsToSheet() {
+        removeContainer(notify: true)
+    }
+
+    private static func removeContainer(notify: Bool) {
+        guard let overlay = containerWindow else { return }
+        let removed = containerRemoved
+        overlay.isHidden = true
+        overlay.rootViewController = nil
+        containerWindow = nil
+        containerRemoved = nil
+        // VoiceOver's focus was inside it: move it back to the app.
+        UIAccessibility.post(notification: .screenChanged, argument: nil)
+        if notify { removed?() }
+    }
+
     #if DEBUG
     /// Test-only: set the dismiss handler without presenting a window.
     static func _setDismissHandler(_ handler: (() -> Void)?) {
         onDismissHandler = handler
     }
     #endif
+
+    // MARK: - Orientation
+
+    /// The orientations the sheet allows: the host's, as UIKit reads them, so a game that fixes its orientation
+    /// in code keeps it. Nil with no host, or no overlap with the app's own orientations, so the system default applies.
+    static func sheetOrientations(host: UIViewController?, app: UIInterfaceOrientationMask) -> UIInterfaceOrientationMask? {
+        guard var controller = host else { return nil }
+        // UIKit asks the root and full-screen presentations only, never a container's child.
+        while let presented = controller.presentedViewController,
+              [.fullScreen, .overFullScreen].contains(presented.modalPresentationStyle) {
+            controller = presented
+        }
+        let mask = controller.supportedInterfaceOrientations.intersection(app)
+        return mask.isEmpty ? nil : mask
+    }
 
     // MARK: - View Controller Discovery
     
@@ -266,5 +346,18 @@ internal enum PresentationWindow {
             return topViewController(from: selected)
         }
         return viewController
+    }
+}
+
+/// The overlay is the top window, so iOS takes the scene's orientation from it; it answers with the host's rules.
+@MainActor
+final class HostOrientationHostingController<Content: View>: UIHostingController<Content> {
+    weak var hostWindow: UIWindow?
+    /// The app's own orientations for a window; a seam so tests run without an app scene.
+    var appOrientations: (UIWindow?) -> UIInterfaceOrientationMask = { UIApplication.shared.supportedInterfaceOrientations(for: $0) }
+
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        PresentationWindow.sheetOrientations(host: hostWindow?.rootViewController, app: appOrientations(hostWindow))
+            ?? super.supportedInterfaceOrientations
     }
 }

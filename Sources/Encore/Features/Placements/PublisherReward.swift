@@ -108,7 +108,7 @@ enum PublisherRewardIneligibility: String, Sendable {
 enum LegacyPrizeCount {
     static let storeKey = "com.encore.publisherRewardCaps"
 
-    static func remove(from defaults: UserDefaults = .standard) {
+    static func remove(from defaults: UserDefaults = StorageLocation.current.defaults) {
         defaults.removeObject(forKey: storeKey)
     }
 }

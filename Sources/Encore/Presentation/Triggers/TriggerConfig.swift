@@ -15,6 +15,11 @@ internal enum TriggerWire {
     static let autoOpenQuery = "autoOpen"
     /// What happened on the device (``TriggerState``); the served look's behavior picks the step's look.
     static let stateQuery = "state"
+    /// The modes this mount can draw (``TriggerPresentations``), on every drawn trigger's request.
+    static let presentationsQuery = "presentations"
+    /// The device's local date (`yyyy-MM-dd`, its own time zone), on every giftsButton request, pinned or
+    /// not: the server keeps the user's gift day count and advances it once per new date.
+    static let localDateQuery = "localDate"
     /// The Gifts Button's device tally (``TriggerTally``), one integer each.
     enum Tally {
         static let seenDays = "seenDays"
@@ -53,6 +58,8 @@ internal enum TriggerWire {
         static let afterCompleteHide = "after_complete_hide"
         /// A null template with a `ui.step` this SDK does not know: nothing drawn, never a holdout.
         static let unknownStep = "unknown_step"
+        /// A device limit held a presented look back; the slot asks for an inline look instead.
+        static let presentationLimited = "presentation_limited"
     }
 
     /// `ui.step` values.
@@ -61,8 +68,11 @@ internal enum TriggerWire {
         static let afterComplete = "afterComplete"
         /// The server nudged a user who keeps not tapping the button (its look's `ifIgnored`).
         static let ifIgnored = "ifIgnored"
+        /// An inline-only ask the server has no companion for (2.8.0): the look names none, or the named one
+        /// cannot be served. Nothing to draw, nothing to send, never a holdout.
+        static let noCompanion = "noCompanion"
         /// The steps this SDK knows; any other is read as no step (a newer server may add more).
-        static let known: Set<String> = [afterClaim, afterComplete, ifIgnored]
+        static let known: Set<String> = [afterClaim, afterComplete, ifIgnored, noCompanion]
     }
 }
 
@@ -87,6 +97,10 @@ internal struct TriggerRequest: Sendable, Hashable {
     var state: TriggerState? = nil
     /// The Gifts Button's device tally; joins the cache key, so a changed tally asks again.
     var tally: TriggerTally? = nil
+    /// The modes this mount can draw; joins the cache key, so the inline answer is its own. Nil sends none.
+    var presentations: TriggerPresentations? = nil
+    /// The device's local date (``TriggerWire/localDateQuery``); joins the cache key, so each day has its own answer.
+    var localDate: String? = nil
 }
 
 /// What one placement's Gifts Button saw on this device and how the user answered, already capped.
@@ -142,23 +156,28 @@ internal struct TriggerVariant: Sendable, Equatable {
     var stepExperimentId: String? = nil
     /// `template.trigger` when it is not the requested trigger (a reminder in a gifts button's spot).
     var drawnTrigger: String? = nil
+    /// `ui.dayIndex`: the user's gift day as the server counted it, a whole number from 1 to 999; else nil.
+    var dayIndex: Int? = nil
 }
 
-/// What the app's portal settings add to a trigger's look: its accent, its light/dark mode and
-/// its App Store icon (`ui.values.appearance` and `ui.values.media`).
+/// What the app's portal settings add to a trigger's look: its accent, its light/dark mode, its
+/// App Store icon and its published skin (`ui.values.appearance`, `media` and `skin`).
 internal struct TriggerPortalTheme: Sendable, Equatable, Decodable {
     let accentColor: String?
     /// `light`, `dark` or `auto` (follow the device).
     let mode: String?
     let appIconUrl: String?
+    /// The published portal skin; its `triggerComponents` style the look (sdui-sheet-skin.md, Trigger skin).
+    var skin: JSONValue? = nil
 
-    init(accentColor: String?, mode: String?, appIconUrl: String?) {
+    init(accentColor: String?, mode: String?, appIconUrl: String?, skin: JSONValue? = nil) {
         self.accentColor = accentColor
         self.mode = mode
         self.appIconUrl = appIconUrl
+        self.skin = skin
     }
 
-    private enum CodingKeys: String, CodingKey { case appearance, media }
+    private enum CodingKeys: String, CodingKey { case appearance, media, skin }
     private enum AppearanceKeys: String, CodingKey { case accentColor, mode }
     private enum MediaKeys: String, CodingKey { case appstoreIcon }
 
@@ -170,9 +189,10 @@ internal struct TriggerPortalTheme: Sendable, Equatable, Decodable {
         accentColor = (try? appearance?.decodeIfPresent(String.self, forKey: .accentColor)) ?? nil
         mode = (try? appearance?.decodeIfPresent(String.self, forKey: .mode)) ?? nil
         appIconUrl = ((try? media?.decodeIfPresent(String.self, forKey: .appstoreIcon)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
+        if let served = (try? container.decodeIfPresent(JSONValue.self, forKey: .skin)) ?? nil, case .object = served { skin = served }
     }
 
-    var isEmpty: Bool { accentColor == nil && mode == nil && appIconUrl == nil }
+    var isEmpty: Bool { accentColor == nil && mode == nil && appIconUrl == nil && skin == nil }
 }
 
 /// A fetch, before the plug-in decodes the template.
@@ -229,10 +249,13 @@ extension TriggerFetch where Template: Decodable {
             variantId: ui.variantId, experimentId: ui.experimentId, locale: envelope.locale, portal: ui.portal, servedLayout: ui.servedLayout,
             step: ui.step, stepExperimentId: ui.stepExperimentId
         )
+        variant.dayIndex = ui.dayIndex
         if ui.templateIsNull {
             switch ui.step {
             case nil: self = .heldOut(variant)
             case TriggerWire.Step.afterComplete?: self = .hidden(variant)
+            // The arm's look has no companion for this ask: draws nothing, sends nothing, cached like any answer.
+            case TriggerWire.Step.noCompanion?: self = .nothing
             default: self = .unknownStep(variant)
             }
             return
@@ -316,8 +339,10 @@ internal struct TriggerEnvelope<Template: Decodable & Sendable>: Decodable {
         let portal: TriggerPortalTheme?
         let step: String?
         let stepExperimentId: String?
+        /// A whole number from 1 to 999, else nil (never 0).
+        let dayIndex: Int?
 
-        private enum CodingKeys: String, CodingKey { case variantId, experimentId, template, values, step, stepExperimentId }
+        private enum CodingKeys: String, CodingKey { case variantId, experimentId, template, values, step, stepExperimentId, dayIndex }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -331,6 +356,8 @@ internal struct TriggerEnvelope<Template: Decodable & Sendable>: Decodable {
             portal = (try? container.decodeIfPresent(TriggerPortalTheme.self, forKey: .values)).flatMap { $0 }.flatMap { $0.isEmpty ? nil : $0 }
             step = (try? container.decodeIfPresent(String.self, forKey: .step)) ?? nil
             stepExperimentId = (try? container.decodeIfPresent(String.self, forKey: .stepExperimentId)) ?? nil
+            let day = (try? container.decodeIfPresent(Double.self, forKey: .dayIndex)) ?? nil
+            dayIndex = day.flatMap { (1...999).contains($0) && $0.rounded() == $0 ? Int($0) : nil }
         }
     }
 
@@ -378,6 +405,8 @@ internal struct TriggerConfigLoader: Sendable {
         if let layout = request.layout { query[TriggerWire.layoutQuery] = layout }
         if request.autoOpenOff { query[TriggerWire.autoOpenQuery] = AutoOpen.off.rawValue }
         if let state = request.state { query[TriggerWire.stateQuery] = state.rawValue }
+        if let presentations = request.presentations { query[TriggerWire.presentationsQuery] = presentations.wire }
+        if let localDate = request.localDate { query[TriggerWire.localDateQuery] = localDate }
         for (key, value) in request.tally?.query ?? [:] { query[key] = value }
         if let language = identity.language, !language.isEmpty { query["language"] = language }
         if let placement = PlacementLabel.sanitized(placement) { query["placementId"] = placement }

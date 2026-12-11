@@ -37,22 +37,32 @@ private func isLadderOrigin(_ url: URL) -> Bool {
 }
 
 enum SDUIImageLoader {
+    /// Images a scene has already decoded (its card-face logos), keyed by the offer's logo url. Read on the
+    /// first frame of a CachedAsyncImage; bounded, and empty unless a scene runs.
+    @MainActor private static var primed: [String: UIImage] = [:]
+
+    @MainActor static func prime(_ image: UIImage, for url: URL) {
+        if primed.count >= 16 { primed.removeAll() }
+        primed[url.absoluteString] = image
+    }
+
+    /// The sheet that primed them closed: the decoded logos go with it.
+    @MainActor static func clearPrimed() { primed.removeAll() }
+
+    @MainActor static func primedImage(_ url: URL) -> UIImage? {
+        primed.isEmpty ? nil : primed[url.absoluteString]
+    }
+
     static let memoryCapacity = 8 * 1024 * 1024
     static let diskCapacity = 20 * 1024 * 1024
 
     /// Separate from `URLCache.shared`, which is small and evicts large images first.
     static let defaultSession: URLSession = {
-        let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+        let directory = StorageLocation.current.caches?
             .appendingPathComponent("com.encorekit.images", isDirectory: true)
-        let configuration = URLSessionConfiguration.default
-        configuration.urlCache = URLCache(memoryCapacity: memoryCapacity, diskCapacity: diskCapacity, directory: directory)
         // HTTP freshness by default; only ladder URLs, which are immutable, skip it. See `request(_:)`.
-        configuration.requestCachePolicy = .useProtocolCachePolicy
-        // Image hosts get no cookies or credentials from the host app.
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        return URLSession(configuration: configuration)
+        let cache = URLCache(memoryCapacity: memoryCapacity, diskCapacity: diskCapacity, directory: directory)
+        return URLSession(configuration: SDUIAssetSession.configuration(cache: cache))
     }()
 
     /// Test seam: tests swap in a stub session. Production never assigns this.

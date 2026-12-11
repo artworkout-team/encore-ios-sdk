@@ -41,6 +41,9 @@ internal protocol TriggerPlugin {
     func state(_ content: Content, context: TriggerPrepareContext) -> TriggerState?
     /// The device tally `request` sends, read as it is built. Nil (none) by default.
     func tally(for request: TriggerRequest, placement: String, now: Date) -> TriggerTally?
+    /// The device's local date its requests send (``TriggerWire/localDateQuery``, `yyyy-MM-dd`). Nil (none) by
+    /// default; the Gifts Button sends it, for the server's gift day count.
+    func localDate(now: Date) -> String?
     /// The completion a behavior's hide is reported once for: its transaction, else its completion
     /// time in epoch milliseconds. Nil by default.
     func completionKey(_ content: Content) -> String?
@@ -57,6 +60,8 @@ internal protocol TriggerPlugin {
     /// check), or nil. The host reports it
     /// as soon as the config is read, whatever the content. Nil by default.
     func unrenderable(_ config: Config, settings: TriggerMountSettings) -> TriggerUnrenderable?
+    /// The served look's presentation mode (vocab §2.11); nil draws it inline. Nil by default.
+    func presented(_ config: Config) -> TriggerPresented?
     /// What to show for this content under this variant, or nil for nothing.
     func present(_ content: Content, config: Config, context: TriggerPresentContext) -> TriggerPresentation<Model>?
     /// Whether this tap opens the sheet. If so the host mints its presentation id, puts it on
@@ -72,6 +77,13 @@ internal protocol TriggerPlugin {
     func identityChanged()
     /// The shown item's impression counted (after the dwell). Nothing by default.
     func impressed(_ model: Model, variant: TriggerVariant, placement: String, now: Date)
+    /// The app's host state locks this model: a tap opens nothing, sends nothing and hints instead,
+    /// and no auto tap fires. False by default.
+    func isHostLocked(_ model: Model) -> Bool
+    /// Whether events about this model carry the app's host status: only the look that draws it.
+    func carriesHostState(_ model: Model) -> Bool
+    /// The same for an event with no model on show: the look read (nil before one is read).
+    func carriesHostState(config: Config?) -> Bool
     /// The trigger's own tap action (e.g. open the sheet). The host has already reported the tap.
     func onTap(_ model: Model, target: String, context: TriggerTapContext) async -> TriggerTapOutcome
     func render(_ model: Model, scope: TriggerRenderScope) -> Body
@@ -90,6 +102,7 @@ extension TriggerPlugin {
     func opensSheet(_ model: Model, target: String) -> Bool { false }
     func state(_ content: Content, context: TriggerPrepareContext) -> TriggerState? { nil }
     func tally(for request: TriggerRequest, placement: String, now: Date) -> TriggerTally? { nil }
+    func localDate(now: Date) -> String? { nil }
     func impressed(_ model: Model, variant: TriggerVariant, placement: String, now: Date) {}
     func completionKey(_ content: Content) -> String? { nil }
     static var renders: Set<String> { TriggerBehavior.renders[id] ?? [] }
@@ -99,9 +112,13 @@ extension TriggerPlugin {
     var localVariant: TriggerVariant { TriggerVariant(variantId: nil, experimentId: nil, locale: nil) }
     var notShownFields: TriggerEventFields { TriggerEventFields() }
     func unrenderable(_ config: Config, settings: TriggerMountSettings) -> TriggerUnrenderable? { nil }
+    func presented(_ config: Config) -> TriggerPresented? { nil }
     func claimAutoTap(_ model: Model, target: String) -> TriggerAutoTapClaim { .fire }
     func autoTapAborted(_ model: Model) {}
     func identityChanged() {}
+    func isHostLocked(_ model: Model) -> Bool { false }
+    func carriesHostState(_ model: Model) -> Bool { false }
+    func carriesHostState(config: Config?) -> Bool { false }
 }
 
 // MARK: - Outcomes
@@ -141,14 +158,16 @@ internal struct TriggerMountSettings: Sendable, Hashable {
     var options: [String: String] = [:]
 }
 
-/// Logs a warning once per process per key.
-@MainActor
+/// Logs a warning once per process per key, from any thread (themes resolve off the main actor in tests).
 internal enum TriggerLog {
-    private static var logged = Set<String>()
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var logged = Set<String>()
 
     static func once(_ key: String, _ message: String) {
-        guard logged.insert(key).inserted else { return }
-        Logger.warn(.configuration, "[TRIGGER] \(message)")
+        lock.lock()
+        let first = logged.insert(key).inserted
+        lock.unlock()
+        if first { Logger.warn(.configuration, "[TRIGGER] \(message)") }
     }
 }
 
@@ -161,6 +180,8 @@ internal struct TriggerPrepareContext {
     /// This trigger's dismissed content keys on this device.
     let dismissed: Set<String>
     let settings: TriggerMountSettings
+    /// The component and the app's moment, for the gate's serve.
+    var serveContext: PlacementContext? = nil
 }
 
 internal struct TriggerPresentContext {
@@ -177,6 +198,8 @@ internal struct TriggerPresentContext {
     var stringOverrides: [String: String] = [:]
     /// The app's text for each slot, as passed (sanitised where a look takes it). Never leaves the phone.
     var texts: [TriggerTextSlot: String] = [:]
+    /// The app's GiftsButton host state; never in a request (events carry its status only).
+    var hostState: GiftsButtonHostState? = nil
 }
 
 /// What a tap action can use beyond the model.
@@ -202,16 +225,29 @@ internal struct TriggerTapContext {
 }
 
 /// One Encore sheet a trigger opens.
-/// It carries no appearance: a component's `appearance` styles only the component, and the sheet
-/// resolves its own exactly as the app's `placement(_:).useCase(_:).show()` would.
 internal struct TriggerSheetRequest: Sendable, Equatable {
     let placement: String?
     let useCase: UseCase
+    /// The trigger's `appearance`, as `placement(_:).appearance(_:)`; the host fills it from its own
+    /// ``TriggerHostModel/appearance``. Nil keeps the portal's colours, then the variant's defaults.
+    var appearance: AppearanceConfig? = nil
     /// The integrator's prize for this sheet; the host fills it from its own ``TriggerHostModel/publisherReward``.
     var publisherReward: PublisherReward? = nil
+    /// The integrator's sheet copy; the host fills it from its own ``TriggerHostModel/sheetText``.
+    var sheetText = TriggerSheetText()
     /// Set by the host for an auto tap: if the mount goes away (or the user changes) while the
     /// sheet still loads, it never shows.
     var cancelsWithTask = false
+    /// The app's moment and the component that opens the sheet; the host fills both.
+    var moment: Moment? = nil
+    var component: EncoreComponent? = nil
+}
+
+/// The app's headline and subheadline for the sheet a trigger opens (`sheetHeadline(_:)`), as set:
+/// sanitised like slot text only when the sheet is built. Never the look's own text.
+internal struct TriggerSheetText: Sendable, Equatable {
+    var headline: String?
+    var subheadline: String?
 }
 
 /// Plug-in supplied event fields; the host adds the common ones.
@@ -222,6 +258,18 @@ internal struct TriggerEventFields: Sendable, Equatable {
     var layout: String?
     /// The slots drawn with the app's text, sorted (`text_slots`); nil when none. Never the text.
     var textSlots: [String]? = nil
+    /// The mode a presented look was drawn in (`presentation`); nil (left out) inline.
+    var presentation: String? = nil
+    /// The device limit that held a presented look back (`presentation_limit`), on `presentation_limited` only.
+    var presentationLimit: String? = nil
+    /// The user's gift day as the server counted it (`day_index`): the `ui.dayIndex` of the answer that drew
+    /// the mount; nil when the answer had none.
+    var dayIndex: Int? = nil
+    /// `whilePresented` or `afterClose`: an inline look a slot rule drew beside or after a presented look.
+    var slotPhase: String? = nil
+    /// A slot look's impression: its foreground session (`trigger_session_id`) and place in it (`appearance_seq`).
+    var triggerSessionId: String? = nil
+    var appearanceSeq: Int? = nil
 }
 
 internal struct TriggerPresentation<Model: Equatable>: Equatable {
@@ -230,7 +278,9 @@ internal struct TriggerPresentation<Model: Equatable>: Equatable {
     let height: CGFloat
     /// The look's own cap (its root's `maxWidth`); nil fills the container.
     var maxWidth: CGFloat? = nil
-    /// Identifies the shown item: the impression fires once per key, and dismiss stores it.
+    /// The look's root `aspectRatio` (width / height): its height follows the drawn width; nil keeps ``height``.
+    var aspectRatio: CGFloat? = nil
+    /// Identifies the shown item: the impression fires once per key per appearance (once per showing for a presented look), and dismiss stores it.
     let contentKey: String
     let eventFields: TriggerEventFields
     let dismissible: Bool
@@ -250,6 +300,14 @@ internal struct TriggerPresentation<Model: Equatable>: Equatable {
     var unrenderable: TriggerUnrenderable? = nil
     /// Other content keys a dismiss stores with ``contentKey`` (a slot's × hides every claim on show).
     var dismissAlso: [String] = []
+    /// A presented look: the SDK draws it over the screen, never in the slot. Set by the host.
+    var presented: TriggerPresented? = nil
+    /// The look's resolved palettes (what the slot draws its root in): a presented look's container
+    /// takes its surface from them. Nil leaves the container the app's own chrome.
+    var themes: TriggerThemes? = nil
+
+    /// The height the slot takes: none for a presented look.
+    var slotHeight: CGFloat { presented == nil ? height : 0 }
 }
 
 internal enum TriggerTapOutcome: Sendable, Equatable {
@@ -264,6 +322,8 @@ internal struct TriggerRenderScope {
     let onScreen: Bool
     /// A tap action is in flight; further taps are ignored until it ends.
     var busy: Bool = false
+    /// A locked tap's hint is showing (the engine's `hint` state).
+    var hint: Bool = false
     let tapped: (_ target: String) -> Void
     let dismissed: () -> Void
 }

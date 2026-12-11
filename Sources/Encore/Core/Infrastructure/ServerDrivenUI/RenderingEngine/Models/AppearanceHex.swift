@@ -35,9 +35,33 @@ enum AppearanceHex {
             let (hi, lo) = (max(a.luminance, b.luminance), min(a.luminance, b.luminance))
             return (hi + 0.05) / (lo + 0.05)
         }
+
+        /// Itself drawn over `base`'s colour channels: what a translucent colour looks like, opaque.
+        func over(_ base: RGBA) -> RGBA {
+            func channel(_ top: UInt8, _ bottom: UInt8) -> UInt8 {
+                UInt8(((Double(top) * Double(a) + Double(bottom) * Double(255 - a)) / 255).rounded())
+            }
+            return RGBA(r: channel(r, base.r), g: channel(g, base.g), b: channel(b, base.b), a: 255)
+        }
+
+        /// Itself when it reads 2:1 on `background`; else mixed toward black (white on a dark `background`) in 5%
+        /// sRGB steps, the first step that reads 3:1. The same rule and steps on Android and web.
+        func readable(on background: RGBA) -> RGBA {
+            guard Self.contrastRatio(self, background) < 2 else { return self }
+            let target = background.contrastingInk
+            for step in 1...20 {
+                let t = Double(step) / 20
+                func mix(_ from: UInt8, _ to: UInt8) -> UInt8 { UInt8((Double(from) + (Double(to) - Double(from)) * t).rounded()) }
+                let shade = RGBA(r: mix(r, target.r), g: mix(g, target.g), b: mix(b, target.b), a: a)
+                if Self.contrastRatio(shade, background) >= 3 { return shade }
+            }
+            return target
+        }
     }
 
+    /// Whitespace around the hex is trimmed, the same rule as Android and web.
     static func parse(_ value: String) -> RGBA? {
+        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard value.hasPrefix("#") else { return nil }
         let digits = value.dropFirst()
         guard [3, 6, 8].contains(digits.count), digits.allSatisfy(\.isHexDigit),

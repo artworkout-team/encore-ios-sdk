@@ -12,6 +12,10 @@ internal struct OfferResponse {
     let publisherRewardPromise: Bool?
     /// How the app pays its prize. On-yes when the server sent none or one this SDK doesn't know.
     let publisherRewardMode: PublisherRewardMode
+    /// The search's `metadata.requestId`, which the server's `sdk_offer_ranked` row carries too.
+    let requestId: String?
+    /// The list came from an earlier serve (the launch search or a prefetch), not a search for this show.
+    private(set) var reusedServe = false
 
     init(dto: DTO.Offers.SearchResponse, publisherRewardPromise: Bool? = nil,
          publisherRewardMode: PublisherRewardMode = .onYes, publisherRewardLabels: [String: String] = [:]) {
@@ -27,20 +31,31 @@ internal struct OfferResponse {
         self.offers = claimable
         self.publisherRewardPromise = publisherRewardPromise
         self.publisherRewardMode = publisherRewardMode
+        self.requestId = dto.metadata.requestId
     }
 
-    init(offers: [Offer], publisherRewardPromise: Bool?, publisherRewardMode: PublisherRewardMode = .onYes) {
+    init(offers: [Offer], publisherRewardPromise: Bool?, publisherRewardMode: PublisherRewardMode = .onYes, requestId: String? = nil) {
         self.offers = offers
         self.publisherRewardPromise = publisherRewardPromise
         self.publisherRewardMode = publisherRewardMode
+        self.requestId = requestId
+    }
+
+    /// This list, marked as reused: its show sends `prefetch_request_id` (decision f).
+    func reusingServe() -> OfferResponse {
+        var copy = self
+        copy.reusedServe = true
+        return copy
     }
 
     func withPublisherRewardPromise(_ promise: Bool?) -> OfferResponse {
-        OfferResponse(offers: offers, publisherRewardPromise: promise, publisherRewardMode: publisherRewardMode)
+        OfferResponse(offers: offers, publisherRewardPromise: promise, publisherRewardMode: publisherRewardMode, requestId: requestId)
     }
 
     func withOffers(_ offers: [Offer]) -> OfferResponse {
-        OfferResponse(offers: offers, publisherRewardPromise: publisherRewardPromise, publisherRewardMode: publisherRewardMode)
+        var copy = OfferResponse(offers: offers, publisherRewardPromise: publisherRewardPromise, publisherRewardMode: publisherRewardMode, requestId: requestId)
+        copy.reusedServe = reusedServe
+        return copy
     }
 
     /// Number of offers

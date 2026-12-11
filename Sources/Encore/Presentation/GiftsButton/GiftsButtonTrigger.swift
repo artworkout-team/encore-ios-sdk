@@ -22,11 +22,16 @@ internal struct GiftsButtonShown: Equatable {
     var textSlots: [String] = []
     /// `${isNew}`: a held campaign this placement's last counted impression did not hold. Frozen as presented.
     var isNew = false
+    /// The app's host state (never in a request): `hostStatus`, `hostPercent` and the ring's progress.
+    var hostState: GiftsButtonHostState? = nil
+    /// The `dayEnd` time key: the next local midnight as presented, when the button refreshes and this rolls.
+    var dayEnd: Date? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.config == rhs.config && lhs.theme == rhs.theme && lhs.offers == rhs.offers
             && lhs.lightTheme == rhs.lightTheme && lhs.iconValues == rhs.iconValues && lhs.publisherValues == rhs.publisherValues
             && lhs.stringOverrides == rhs.stringOverrides && lhs.textSlots == rhs.textSlots && lhs.isNew == rhs.isNew
+            && lhs.hostState == rhs.hostState && lhs.dayEnd == rhs.dayEnd
             && lhs.autoDay?.day == rhs.autoDay?.day && lhs.autoDay?.placement == rhs.autoDay?.placement
     }
 }
@@ -46,6 +51,8 @@ internal struct GiftsButtonEnvironment {
     var blockedRetry: (intervalNanoseconds: UInt64, attempts: Int) = (1_000_000_000, 60)
     /// The current user's claim log, for `afterComplete`. Nil: nothing hides or thanks.
     var claimLog: @MainActor () -> (log: ClaimLog, userId: String)? = { nil }
+    /// Asks the server about claims a Yes ended before the log is read, so a later verified counts.
+    var confirmCompletions: @MainActor () async -> Void = {}
     /// The current user, whose tally is read and counted. Nil (before configure): none at all.
     var tallyOwner: @MainActor () -> GiftsButtonTally.Owner? = { nil }
 
@@ -93,10 +100,18 @@ internal struct GiftsButtonTrigger: TriggerPlugin {
         return environment.tally.request(placement: placement, owner: owner, now: now)
     }
 
+    /// The local date, on every request (a pin's too, unlike the tally): the server counts the gift days. Gregorian
+    /// in the device's time zone, whatever calendar the user picked.
+    func localDate(now: Date) -> String? { GregorianDay.string(now, in: environment.calendar.timeZone) }
+
     /// A counted impression: the day, the mount, the campaigns it held, and a nudge when the server
-    /// answered with its `ifIgnored` step.
+    /// answered with its `ifIgnored` step. A host status change impresses again but is no new mount for
+    /// the tally.
     func impressed(_ model: GiftsButtonShown, variant: TriggerVariant, placement: String, now: Date) {
         guard let owner = environment.tallyOwner() else { return }
+        let day = "\(placement)|\(dayKey(now))"
+        if model.hostState != nil, mount.talliedDay == day { return }
+        mount.talliedDay = day
         environment.tally.recordImpression(
             placement: placement, owner: owner, now: now, campaignIds: model.offers.campaignIds,
             nudge: variant.step == TriggerWire.Step.ifIgnored
@@ -109,12 +124,23 @@ internal struct GiftsButtonTrigger: TriggerPlugin {
         return nil
     }
 
+    func presented(_ config: GiftsButtonConfig) -> TriggerPresented? {
+        (try? config.look?.get())?.presented
+    }
+
     // MARK: Gate
 
     /// Offers for the sheet this button opens. Without them nothing renders and `/config` is
     /// skipped; a sheet the server would not serve this user is reported as not shown.
     func prepare(_ context: TriggerPrepareContext) async -> TriggerGate<TriggerSheetOffers> {
+        await prepare(context, confirm: true)
+    }
+
+    /// The gate; `confirm` false when the caller already asked about Yes-ended claims for this look.
+    func prepare(_ context: TriggerPrepareContext, confirm: Bool) async -> TriggerGate<TriggerSheetOffers> {
         let mode = AfterComplete(settings: context.settings)
+        // A Yes is not a completion, only the server's verified is: ask about those first (the spot's state reads it in every mode).
+        if confirm { await environment.confirmCompletions() }
         // Read only when the mode needs it (and by the DEBUG trace).
         func completedToday() -> Bool {
             environment.claimLog().map { $0.log.completedToday(userId: $0.userId, calendar: environment.calendar, now: context.now) } ?? false
@@ -128,7 +154,7 @@ internal struct GiftsButtonTrigger: TriggerPlugin {
         #endif
         // `.hide` after a completion today: nothing, silently, and no offers search.
         if hidden { return .nothing }
-        switch await environment.sheet.eligibility(context.settings.useCase, context.placement) {
+        switch await environment.sheet.eligibility(context.settings.useCase, context.placement, context: context.serveContext) {
         case .offers(let offers): return .show(offers)
         case .none: return .nothing
         case .sheetUnavailable: return .notShown(reason: TriggerWire.NotShownReason.sheetUnavailable)
@@ -166,7 +192,11 @@ internal struct GiftsButtonTrigger: TriggerPlugin {
         let text = TriggerTextSlots.overrides(slots: config.textSlots, texts: context.texts)
         shown.stringOverrides = text.strings.merging(context.stringOverrides) { _, edit in edit }
         shown.textSlots = text.drawn
-        let pops = !config.isStateLook && config.autoOpen && Self.mayPop(context.settings) && !mount.autoSettled
+        shown.hostState = context.hostState
+        shown.dayEnd = nextMidnight(after: context.now)
+        // Locked never opens by itself; the next present (ready or done) decides again.
+        let locked = context.hostState?.status == .locked
+        let pops = !config.isStateLook && config.autoOpen && Self.mayPop(context.settings) && !mount.autoSettled && !locked
         if pops { shown.autoDay = (dayKey(context.now), context.placement) }
         shown.isNew = isNew(offers, placement: context.placement)
         var presentation = button(shown, context: context)
@@ -182,15 +212,18 @@ internal struct GiftsButtonTrigger: TriggerPlugin {
         let look = shown.config.look
         var unrenderable: TriggerUnrenderable?
         if case .failure(let failure)? = look { unrenderable = failure }
-        // The thanks state ends at midnight: run the gate (and its request) again then, not just re-present.
-        let regateAt = shown.config.layout == .thanks ? nextMidnight(after: context.now) : nil
+        // The day rolls at local midnight: run the gate and its request again then, so the next day's design and
+        // its `localDate` arrive together (and the thanks state ends), rather than re-presenting today's look.
+        let regateAt = nextMidnight(after: context.now)
         return TriggerPresentation(
             model: shown, height: (try? look?.get())?.height ?? 0, maxWidth: (try? look?.get())?.maxWidth,
+            aspectRatio: (try? look?.get())?.aspectRatio.map { CGFloat($0) },
             contentKey: contentKey(shown, context: context),
             eventFields: TriggerEventFields(layout: shown.config.eventLayout, textSlots: shown.textSlots.isEmpty ? nil : shown.textSlots),
             dismissible: false,
             refreshAt: nextMidnight(after: context.now), regateAt: regateAt, staleAt: shown.offers.heldUntil,
-            unrenderable: unrenderable
+            unrenderable: unrenderable,
+            themes: TriggerThemes(primary: shown.theme, light: shown.lightTheme)
         )
     }
 
@@ -207,18 +240,24 @@ internal struct GiftsButtonTrigger: TriggerPlugin {
         return value
     }
 
-    /// `placement|day`, or for thanks `placement|thanks|<completion>`.
+    /// `placement|day`, or for thanks `placement|thanks|<completion>`; a host status is appended,
+    /// so each status counts its own impression (its progress never does).
     func contentKey(_ shown: GiftsButtonShown, context: TriggerPresentContext) -> String {
-        guard shown.config.layout == .thanks else { return "\(context.placement)|\(dayKey(context.now))" }
+        let status = shown.hostState.map { "|\($0.status.rawValue)" } ?? ""
+        guard shown.config.layout == .thanks else { return "\(context.placement)|\(dayKey(context.now))\(status)" }
         let completion = environment.claimLog().flatMap {
             $0.log.thanksCompletion(userId: $0.userId, calendar: environment.calendar, now: context.now)
         }
-        return "\(context.placement)|thanks|\(completion ?? dayKey(context.now))"
+        return "\(context.placement)|thanks|\(completion ?? dayKey(context.now))\(status)"
     }
 
     // MARK: Tap
 
     func opensSheet(_ model: GiftsButtonShown, target: String) -> Bool { true }
+
+    func isHostLocked(_ model: GiftsButtonShown) -> Bool { model.hostState?.status == .locked }
+    func carriesHostState(_ model: GiftsButtonShown) -> Bool { true }
+    func carriesHostState(config: GiftsButtonConfig?) -> Bool { true }
 
     /// Check and reserve the day in one main-actor step, so two mounts never both pop. Only a
     /// pop whose sheet shows spends the day; one that never shows (blocked past the wait, no
@@ -255,6 +294,7 @@ internal struct GiftsButtonTrigger: TriggerPlugin {
     func identityChanged() {
         mount.autoSettled = false
         mount.isNew = nil
+        mount.talliedDay = nil
         if let pending = mount.reservation { release(pending) }
     }
 
@@ -277,7 +317,7 @@ internal struct GiftsButtonTrigger: TriggerPlugin {
             let mount = mount
             showingObserver = NotificationCenter.default.addObserver(forName: .encoreSheetShowingDidChange, object: nil, queue: nil) { note in
                 guard note.userInfo?["presentationId"] as? String == presentationId else { return }
-                MainActor.assumeIsolated {
+                MainDelivery.run {
                     if mount.reservation?.token == reservation.token { mount.reservation = nil }
                 }
             }
@@ -341,13 +381,13 @@ internal struct GiftsButtonTrigger: TriggerPlugin {
 
     @ViewBuilder
     func render(_ model: GiftsButtonShown, scope: TriggerRenderScope) -> some View {
-        if case .success(let look)? = model.config.look {
+        if #available(iOS 15.0, *), case .success(let look)? = model.config.look {
             TriggerLookView(look: look, inputs: Self.inputs(model, scope: scope)) { TriggerLookView.route($0, scope: scope) }
         }
     }
 
-    /// GiftsButton hands its look copy, the held offers (count, perk, isNew) and their logos; no times
-    /// (vocab-contract §2). A perk or isNew it does not have is absent, so `hasValue` reads false.
+    /// GiftsButton hands its look copy, the held offers (count, perk, isNew), their logos and `dayEnd` (vocab-contract §2).
+    /// A perk or isNew it does not have is absent, so `hasValue` reads false.
     static func inputs(_ model: GiftsButtonShown, scope: TriggerRenderScope) -> TriggerSDUIInputs {
         let logos = model.offers.logos.prefix(TriggerSheetOffers.maxLogos).map { logo in
             ["logoUrl": logo.logoUrl, "advertiserName": logo.advertiserName,
@@ -357,16 +397,21 @@ internal struct GiftsButtonTrigger: TriggerPlugin {
         var offers = ["offerCount": String(model.offers.offerCount)]
         if let perk = model.offers.perk { offers["perk"] = perk }
         if model.isNew { offers["isNew"] = "1" }
+        let host = model.hostState?.values ?? [:]
         return TriggerSDUIInputs(
-            values: model.config.strings.values(layout: model.config.layout, publisher: model.publisherValues, overrides: model.stringOverrides)
+            values: model.config.strings.values(layout: model.config.layout, publisher: model.publisherValues, overrides: model.stringOverrides, host: host)
                 .merging(model.iconValues) { _, icon in icon }
-                .merging(offers) { _, held in held },
+                .merging(offers) { _, held in held }
+                .merging(host) { _, host in host },
             theme: TriggerSDUITheme(model.theme),
             lightTheme: model.lightTheme.map(TriggerSDUITheme.init),
+            times: model.dayEnd.map { ["dayEnd": $0] } ?? [:],
             lists: ["offerLogos": Array(logos), "offerLogosA": columns.0, "offerLogosB": columns.1],
             busy: scope.busy,
             onScreen: scope.onScreen,
-            maxFontScale: model.config.maxFontScale
+            maxFontScale: model.config.maxFontScale,
+            hint: scope.hint,
+            hostProgress: model.hostState?.progress
         )
     }
 
@@ -397,6 +442,8 @@ internal final class GiftsButtonMount {
     var reservation: GiftsButtonReservation?
     /// `isNew` as read for the held campaigns on show (lowercased, as a set).
     var isNew: (campaignIds: Set<String>, value: Bool)?
+    /// The placement and day this mount last counted in the tally.
+    var talliedDay: String?
 }
 
 /// A day one pop reserved, and what the store held before it.
@@ -419,6 +466,7 @@ extension GiftsButtonTrigger {
             // Follows time zone changes in a long-lived process.
             calendar: .autoupdatingCurrent,
             claimLog: { Encore.shared.services.map { (ClaimLog.shared, $0.user.currentUserId) } },
+            confirmCompletions: ClaimStatusCheck.confirmLive,
             tallyOwner: { Encore.shared.services.map { GiftsButtonTally.Owner(userId: $0.user.currentUserId, anonymous: !$0.user.isIdentified) } }
         ))
     }

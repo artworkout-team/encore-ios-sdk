@@ -61,6 +61,11 @@ internal struct Campaign {
     /// search response. Nil (absent, null, malformed or blank) means the flat prize in
     /// on_yes and no prize at all in on_verified, where such an offer is never paid.
     var publisherRewardLabel: String? = nil
+    /// This user already said Yes to the offer and has not completed it: it is served,
+    /// but never earns the prize again. Absent on the wire means false.
+    let selfReported: Bool
+    /// A fictional brand served only to pk_test keys. Absent on the wire means false.
+    let isDemo: Bool
 
     /// Constrained promo badge for in-app offer cards. Mirrors the contract
     /// enum; kept as a local type so the SDUI layer never imports a generated
@@ -114,6 +119,10 @@ internal struct Campaign {
         self.organization = dto.organization.map { Organization(dto: $0) } ?? Organization(id: dto.organizationId, name: dto.name)
         self.creatives = dto.creatives?.map { Creative(dto: $0) } ?? []
         self.offerFields = CampaignOfferFields(dto: dto)
+        // Absent reads as "promise the prize". Safe only because a backend from before the flag
+        // never serves an offer the user said Yes to, so it can't omit the flag on one. Same on Android.
+        self.selfReported = dto.selfReported ?? false
+        self.isDemo = dto.isDemo ?? false
     }
     
     /// Every character that makes a display-property value blank.
@@ -309,6 +318,22 @@ internal struct Campaign {
         }
         let finalUrl = urlComponents?.url?.absoluteString ?? urlString
         return finalUrl.replacingOccurrences(of: "TRANSACTION_ID", with: transactionId)
+    }
+
+    /// The claim link has a `TRANSACTION_ID` slot, so it credits the claim's transaction. Probed rather
+    /// than searched for the id afterwards: a link with no slot can contain that text anyway.
+    var hasTransactionSlot: Bool {
+        let probe = "encore-transaction-slot-probe"
+        return claimURLString(transactionId: probe)?.contains(probe) ?? false
+    }
+
+    /// The claim link as `ClaimedOffer.claimURL` hands it out: nil unless it is a web link that credits this
+    /// transaction, so a demo offer or a link with no TRANSACTION_ID slot (app_period's AMAZON_TAG) is never sent on.
+    func publisherClaimURL(transactionId: String) -> String? {
+        guard !isDemo, !transactionId.isEmpty, hasTransactionSlot,
+              let link = claimURLString(transactionId: transactionId),
+              let scheme = URL(string: link)?.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return nil }
+        return link
     }
 }
 

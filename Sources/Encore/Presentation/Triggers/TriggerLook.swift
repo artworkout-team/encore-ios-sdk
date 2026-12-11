@@ -5,9 +5,14 @@ import Foundation
 
 /// A look that passed ``TriggerLookCheck``: the raw tree and the height it is drawn at.
 internal struct TriggerLook: Equatable, Sendable {
+    /// As served, with any skin `component` tags; the view removes them when it draws.
     let root: JSONValue
-    /// The root's `style.frame.height`, which is the trigger's height.
+    /// The root's `style.frame.height`: the trigger's height, or for an aspect look its height until a width is known.
     let height: CGFloat
+    /// The template's `aspectRatio` (width / height): the drawn height follows the width (``TriggerAspect``).
+    var aspectRatio: Double? = nil
+    /// The look's presented mode and its timing and caps; nil draws it inline in its slot.
+    var presented: TriggerPresented? = nil
 
     /// The root's own `style.frame.maxWidth` when it is a number: the widest the look draws. Nil
     /// for none or `infinity` (it fills its container).
@@ -27,7 +32,7 @@ internal struct TriggerLookSource: Decodable, Sendable, Equatable {
     /// included, makes the look unrenderable.
     static let templateKeys: Set<String> = [
         "version", "trigger", "layout", "pin", "useCases", "windowHours", "dismissible", "maxFontScale", "colors", "lightColors",
-        "values", "behavior", "strings", "textSlots", "root",
+        "values", "behavior", "strings", "textSlots", "root", "aspectRatio", "presentation", "timing", "caps", "slot",
     ]
     /// The keys `colors` and `lightColors` may hold.
     static let paletteKeys: Set<String> = ["background", "accent", "text"]
@@ -40,6 +45,10 @@ internal struct TriggerLookSource: Decodable, Sendable, Equatable {
     let unknownKeys: [String]
     /// The first `colors`/`lightColors` entry that is not a background, accent or text hex.
     let paletteProblem: TriggerUnrenderable?
+    /// The keys whose strings can reach an image url: the tree, its strings, and the values they name.
+    static let imageReachingKeys = ["root", "strings", "values"]
+    /// The first served string in ``imageReachingKeys`` that starts with the host-only image scheme.
+    var reservedProblem: TriggerUnrenderable? = nil
     /// The look's own strings as served, which its tree may name (V-4).
     let strings: [String: String]
     /// The `values` block's defaults, or why the block is refused.
@@ -49,6 +58,14 @@ internal struct TriggerLookSource: Decodable, Sendable, Equatable {
     /// The app text this look takes: each slot over one of its own strings (lenient, see
     /// ``TriggerTextSlots/slots(_:strings:)``).
     var textSlots: [TriggerTextSlot: String] = [:]
+    /// `aspectRatio`, when served and inside its range.
+    var aspectRatio: Double? = nil
+    /// A served `aspectRatio` that is not a number in its range.
+    var aspectProblem: TriggerUnrenderable? = nil
+    /// `presentation`, `timing`, `caps` and `slot`, when served and well formed (vocab §2.11).
+    var presented: TriggerPresented? = nil
+    /// The first problem with those keys.
+    var presentationProblem: TriggerUnrenderable? = nil
 
     init(
         root: JSONValue?, maxFontScale: Double = Self.defaultMaxFontScale, unknownKeys: [String] = [], paletteProblem: TriggerUnrenderable? = nil,
@@ -79,6 +96,9 @@ internal struct TriggerLookSource: Decodable, Sendable, Equatable {
         paletteProblem = ["colors", "lightColors"].lazy.compactMap { name in
             (try? container.decodeIfPresent(JSONValue.self, forKey: Key(stringValue: name))).flatMap { $0 }.flatMap { Self.paletteProblem(name, $0) }
         }.first
+        reservedProblem = Self.imageReachingKeys.lazy.compactMap { name in
+            (try? container.decode(JSONValue.self, forKey: Key(stringValue: name))).flatMap { TriggerLookCheck.reservedString($0, path: name) }
+        }.first
         strings = (try? container.decodeIfPresent(TriggerStrings.self, forKey: Key(stringValue: "strings")))?.values ?? [:]
         // Present means checked, null included: only an absent block has no defaults.
         let valuesKey = Key(stringValue: "values")
@@ -88,6 +108,26 @@ internal struct TriggerLookSource: Decodable, Sendable, Equatable {
         let behaviorKey = Key(stringValue: "behavior")
         behavior = container.contains(behaviorKey) ? ((try? container.decode(JSONValue.self, forKey: behaviorKey)) ?? .null) : nil
         textSlots = TriggerTextSlots.slots(try? container.decodeIfPresent(JSONValue.self, forKey: Key(stringValue: "textSlots")), strings: strings)
+        let aspectKey = Key(stringValue: "aspectRatio")
+        if container.contains(aspectKey) {
+            let served = (try? container.decode(JSONValue.self, forKey: aspectKey)) ?? .null
+            if case .number(let ratio) = served, TriggerAspect.ratioRange.contains(ratio) {
+                aspectRatio = ratio
+            } else {
+                aspectProblem = TriggerUnrenderable(
+                    path: "aspectRatio", detail: "expected a number in \(TriggerAspect.ratioRange.lowerBound)...\(TriggerAspect.ratioRange.upperBound)"
+                )
+            }
+        }
+        // Present means checked, null included.
+        func served(_ name: String) -> JSONValue? {
+            let key = Key(stringValue: name)
+            return container.contains(key) ? ((try? container.decode(JSONValue.self, forKey: key)) ?? .null) : nil
+        }
+        switch TriggerPresented.read(presentation: served("presentation"), timing: served("timing"), caps: served("caps"), slot: served("slot")) {
+        case .success(let read): presented = read
+        case .failure(let problem): presentationProblem = problem
+        }
     }
 
     /// Why a palette object is not a set of background, accent and text hex colours, or nil.
@@ -107,13 +147,17 @@ internal struct TriggerLookSource: Decodable, Sendable, Equatable {
 internal indirect enum TriggerFieldKind: Sendable {
     /// A string, number or bool (`allowed` limits strings to a closed set, e.g. an enum).
     case scalar(allowed: Set<String>? = nil)
+    /// A whole number inside `range` (a count).
+    case integer(ClosedRange<Double>)
     /// A number inside `range`: sizes, offsets, scales and durations stay bounded, so a look can
     /// never grow over the host app's own views or take their taps. `orString` names the words
     /// allowed instead (`infinity` for a max size, which fills the parent and no more).
     case number(ClosedRange<Double>, orString: Set<String> = [])
+    /// A number above `low` and at most `upTo` (an entrance's duration: never 0).
+    case numberOver(Double, upTo: Double)
     /// A visible string: only `${...}` tokens, punctuation, digits and spaces (no literal letters).
     case copy
-    /// One of the trigger's time keys (`deadline`, `start`).
+    /// One of the trigger's time keys (`deadline`, `start`, `dayEnd`).
     case timeKey
     /// One of the trigger's host lists.
     case listName
@@ -133,10 +177,16 @@ internal indirect enum TriggerFieldKind: Sendable {
     case condition
     /// An array of conditions (`and`, `or`).
     case conditions
+    /// An object holding exactly one of the schema's keys (a progress value's kind).
+    case oneOf(TriggerObjectSchema)
+    /// A number the trigger host supplies by name (``TriggerLookRules/hostNumbers``).
+    case hostNumber
     /// A system symbol name that every SDK draws.
     case symbol
     /// A short camel-case name (`^[a-z][A-Za-z0-9]{0,31}$`), e.g. a scale group's key.
     case name
+    /// An image's Lottie (vocab §3.9): a literal https `url` and `loop` and `autoplay` flags, no offer pictures.
+    case lottie
 }
 
 /// The keys one JSON object may have, and what each may hold.
@@ -158,6 +208,13 @@ internal struct TriggerVocabulary: Sendable {
     var symbols: Set<String>
     /// Condition name to what its payload may be.
     var conditions: [String: TriggerFieldKind] = [:]
+
+    /// Every host number any trigger supplies; a trigger's own are ``TriggerLookRules/hostNumbers``.
+    static let hostNumbers: Set<String> = ["progress"]
+
+    /// Bounds a served look and the publisher's chrome tokens share.
+    static let cornerRadiusRange: ClosedRange<Double> = 0...240
+    static let lineWidthRange: ClosedRange<Double> = 0...16
 }
 
 /// What one trigger's host provides: the `${keys}`, time keys and lists a tree may name.
@@ -170,6 +227,8 @@ internal struct TriggerLookRules: Sendable {
     var dismissible: Bool
     /// The steps its look's `behavior` may name.
     var behavior: [String: TriggerBehaviorStep] = [:]
+    /// Host numbers a `progress.value.host` may name (GiftsButton's `progress`); none by default.
+    var hostNumbers: Set<String> = []
 }
 
 /// Why a look cannot be drawn. `path` names the first offending node, for the log.
@@ -182,30 +241,37 @@ internal struct TriggerUnrenderable: Error, Equatable, Sendable {
 internal enum TriggerLookCheck {
     /// `rules` nil checks structure only (unit tests of the walker).
     /// `look` is what the template adds: its strings and value defaults.
+    /// `aspectRatio` is the template's, already checked: the drawn height may then reach ``TriggerAspect/heightRange``.
+    /// `presented` is the template's mode, already checked: its root may reach ``maxPresentedHeight``.
     static func check(
-        _ root: JSONValue?, vocabulary: TriggerVocabulary, rules: TriggerLookRules? = nil, look: TriggerLookTokens = TriggerLookTokens()
+        _ root: JSONValue?, vocabulary: TriggerVocabulary, rules: TriggerLookRules? = nil, look: TriggerLookTokens = TriggerLookTokens(),
+        aspectRatio: Double? = nil, presented: TriggerPresented? = nil
     ) -> Result<TriggerLook, TriggerUnrenderable> {
         guard let root else { return .failure(TriggerUnrenderable(path: "root", detail: "missing")) }
+        // The look as an older SDK gets it: the skin's tags never decide whether a look draws.
+        let checked = TriggerSkinRules.withoutComponentTags(root)
         do {
             let walker = Walker(vocabulary: vocabulary, rules: rules, look: look)
-            try walker.element(root, path: "root", itemFields: nil)
-            guard let height = rootHeight(root), height > 0 else {
+            try walker.element(checked, path: "root", itemFields: nil)
+            guard let height = rootHeight(checked), height > 0 else {
                 throw TriggerUnrenderable(path: "root", detail: "no numeric style.frame.height")
             }
-            guard height <= maxHeight else {
-                throw TriggerUnrenderable(path: "root", detail: "height \(height) over \(maxHeight)")
+            let tallest = presented == nil ? maxHeight : maxPresentedHeight
+            guard height <= tallest else {
+                throw TriggerUnrenderable(path: "root", detail: "height \(height) over \(tallest)")
             }
             // Nothing inside may be much taller than the look itself: a frame that is would cover
             // the host app's views above or below it (and, in SwiftUI, take their taps).
-            if let (path, tall) = tallestFrame(root, path: "root"), tall > height + maxOverflow {
-                throw TriggerUnrenderable(path: path, detail: "\(tall) taller than the look's \(height) + \(maxOverflow)")
+            let drawn = aspectRatio == nil ? height : Double(TriggerAspect.heightRange.upperBound)
+            if let (path, tall) = tallestFrame(checked, path: "root"), tall > drawn + maxOverflow {
+                throw TriggerUnrenderable(path: path, detail: "\(tall) taller than the look's \(drawn) + \(maxOverflow)")
             }
             // The allow-list knows names, not shapes: a tree the engine cannot decode (a required
             // field missing, a string for a number) would draw a blank slot that still counts views.
-            guard decodeElement(root) != nil else {
+            guard decodeElement(checked) != nil else {
                 throw TriggerUnrenderable(path: "root", detail: "does not decode")
             }
-            return .success(TriggerLook(root: root, height: CGFloat(height)))
+            return .success(TriggerLook(root: root, height: CGFloat(height), aspectRatio: aspectRatio, presented: presented))
         } catch let failure as TriggerUnrenderable {
             return .failure(failure)
         } catch {
@@ -221,6 +287,19 @@ internal enum TriggerLookCheck {
             return .failure(TriggerUnrenderable(path: key, detail: "unknown template key"))
         }
         if let problem = source.paletteProblem { return .failure(problem) }
+        if let problem = source.reservedProblem { return .failure(problem) }
+        if let problem = source.aspectProblem { return .failure(problem) }
+        if let problem = source.presentationProblem { return .failure(problem) }
+        // The container sizes a presented look, and it is already the takeover.
+        if source.presented != nil {
+            if source.aspectRatio != nil {
+                return .failure(TriggerUnrenderable(path: "aspectRatio", detail: "a presented look is sized by its container"))
+            }
+            let behavior = TriggerBehavior.resolved(source.behavior, steps: rules.behavior)
+            if behavior["autoOpen"] == TriggerBehavior.autoOpenOn {
+                return .failure(TriggerUnrenderable(path: "behavior.autoOpen", detail: "on is not allowed on a presented look"))
+            }
+        }
         // `behavior` is the server's to apply: an unknown step or value is skipped, never refused.
         let defaults: [String: String]
         switch source.defaults {
@@ -233,11 +312,31 @@ internal enum TriggerLookCheck {
                 return .failure(TriggerUnrenderable(path: "strings.\(key)", detail: "${values.\(missing)} has no default"))
             }
         }
-        return check(source.root, vocabulary: vocabulary, rules: rules, look: TriggerLookTokens(strings: source.strings, defaults: defaults))
+        return check(
+            source.root, vocabulary: vocabulary, rules: rules, look: TriggerLookTokens(strings: source.strings, defaults: defaults),
+            aspectRatio: source.aspectRatio, presented: source.presented
+        )
     }
 
-    /// The tallest look a trigger may have.
+    /// Only the host writes bundle-image URLs. An early refusal: the draw site's host key is the guard.
+    private static func isReserved(_ text: String) -> Bool {
+        text.lowercased().hasPrefix(SDUIBundleImage.scheme + ":")
+    }
+
+    /// The first string in `value` that ``isReserved(_:)``, as a failure at its path.
+    static func reservedString(_ value: JSONValue, path: String) -> TriggerUnrenderable? {
+        switch value {
+        case .string(let text): return isReserved(text) ? TriggerUnrenderable(path: path, detail: "reserved url scheme") : nil
+        case .array(let items): return items.indices.lazy.compactMap { reservedString(items[$0], path: "\(path)[\($0)]") }.first
+        case .object(let fields): return fields.keys.sorted().lazy.compactMap { reservedString(fields[$0] ?? .null, path: "\(path).\($0)") }.first
+        case .null, .bool, .number: return nil
+        }
+    }
+
+    /// The tallest look a trigger may have in its slot.
     static let maxHeight: Double = 240
+    /// The tallest presented look (popup, halfSheet, fullScreen), drawn inside the SDK's container.
+    static let maxPresentedHeight: Double = 480
     /// How far an inner frame may stand out of the look (the pulse ring is 120 in a 112 look).
     static let maxOverflow: Double = 24
 
@@ -359,6 +458,24 @@ internal enum TriggerLookCheck {
                 scoped = try hostListItemFields(fields, path: "\(path).\(name)")
             }
             try object(body, schema: schema, path: "\(path).\(name)", itemFields: scoped, outerItemFields: itemFields, isForEach: name == "forEach")
+            if name == "progress", case .object(let fields) = body { try segmentGap(fields, path: "\(path).\(name)") }
+        }
+
+        /// An entrance needs a `from` pose with at least one property and a `duration` (the engine's
+        /// decoder would otherwise refuse the whole tree at its root).
+        private func entrance(_ value: JSONValue, path: String) throws {
+            guard case .object(let fields) = value, case .object(let from)? = fields["from"],
+                  ["scale", "opacity", "rotation", "offset"].contains(where: { from[$0] != nil }) else {
+                throw TriggerUnrenderable(path: path, detail: "needs a from pose with scale, opacity, rotation or offset")
+            }
+            guard fields["duration"] != nil else { throw TriggerUnrenderable(path: path, detail: "needs a duration") }
+        }
+
+        /// A gap as wide as a segment leaves no arc: refused when the ring has more than one.
+        private func segmentGap(_ fields: [String: JSONValue], path: String) throws {
+            guard case .number(let segments)? = fields["segments"], segments > 1,
+                  case .number(let gap)? = fields["segmentGap"], gap >= 360 / segments else { return }
+            throw TriggerUnrenderable(path: "\(path).segmentGap", detail: "\(gap) leaves no arc of \(360 / segments) degrees")
         }
 
         /// A `forEach` must loop over a host list; its item template may read that list's fields.
@@ -413,6 +530,17 @@ internal enum TriggerLookCheck {
                 guard range.contains(number) else {
                     throw TriggerUnrenderable(path: path, detail: "\(number) outside \(range.lowerBound)...\(range.upperBound)")
                 }
+            case .numberOver(let low, let high):
+                guard case .number(let number) = value, number.isFinite, number > low, number <= high else {
+                    throw TriggerUnrenderable(path: path, detail: "expected a number above \(low) and at most \(high)")
+                }
+            case .integer(let range):
+                guard case .number(let number) = value, number == number.rounded() else {
+                    throw TriggerUnrenderable(path: path, detail: "expected a whole number")
+                }
+                guard range.contains(number) else {
+                    throw TriggerUnrenderable(path: path, detail: "\(number) outside \(range.lowerBound)...\(range.upperBound)")
+                }
             case .copy:
                 guard case .string(let string) = value else { throw TriggerUnrenderable(path: path, detail: "expected text") }
                 if rules != nil, TriggerLookCheck.hasLiteralLetters(string) {
@@ -437,6 +565,7 @@ internal enum TriggerLookCheck {
                 }
             case .object(let schema):
                 try object(value, schema: schema, path: path, itemFields: itemFields)
+                if path.hasSuffix(".enter") { try entrance(value, path: path) }
             case .objects(let schema):
                 guard case .array(let items) = value else { throw TriggerUnrenderable(path: path, detail: "expected an array") }
                 for (index, item) in items.enumerated() {
@@ -471,21 +600,54 @@ internal enum TriggerLookCheck {
                 if rules != nil, name == "hasValue", case .string(let key) = payload, key.hasPrefix(TriggerValues.tokenPrefix) {
                     throw TriggerUnrenderable(path: "\(path).\(name)", detail: "hasValue on a value is always true")
                 }
+                // A host status is one of three words: any other comparison is false on every SDK.
+                if name == "valueEquals", case .object(let compare) = payload, case .string("hostStatus")? = compare["key"] {
+                    guard case .string(let status)? = compare["value"], GiftsButtonHostState.Status(rawValue: status) != nil else {
+                        throw TriggerUnrenderable(path: "\(path).\(name).value", detail: "hostStatus is locked, ready or done")
+                    }
+                }
                 try field(payload, kind: payloadKind, path: "\(path).\(name)", itemFields: itemFields)
             case .conditions:
                 guard case .array(let items) = value else { throw TriggerUnrenderable(path: path, detail: "expected an array") }
                 for (index, item) in items.enumerated() {
                     try field(item, kind: .condition, path: "\(path)[\(index)]", itemFields: itemFields)
                 }
+            case .oneOf(let schema):
+                guard case .object(let fields) = value, fields.count == 1 else {
+                    throw TriggerUnrenderable(path: path, detail: "exactly one of \(schema.fields.keys.sorted().joined(separator: ", "))")
+                }
+                try object(value, schema: schema, path: path, itemFields: itemFields)
+            case .hostNumber:
+                guard case .string(let name) = value else { throw TriggerUnrenderable(path: path, detail: "expected a host number") }
+                let known = rules?.hostNumbers ?? TriggerVocabulary.hostNumbers
+                guard known.contains(name) else {
+                    throw TriggerUnrenderable(path: path, detail: "\(name) is not a host number of this trigger")
+                }
             case .name:
                 guard case .string(let name) = value, Self.isName(name) else {
                     throw TriggerUnrenderable(path: path, detail: "expected a short camel-case name")
                 }
+            case .lottie:
+                try lottie(value, path: path)
             case .symbol:
                 guard case .string(let name) = value else { throw TriggerUnrenderable(path: path, detail: "expected a symbol name") }
                 guard vocabulary.symbols.contains(name) else {
                     throw TriggerUnrenderable(path: path, detail: "unknown symbol \(name)")
                 }
+            }
+        }
+
+        private func lottie(_ value: JSONValue, path: String) throws {
+            guard case .object(let fields) = value else { throw TriggerUnrenderable(path: path, detail: "animation must be an object") }
+            if let key = fields.keys.sorted().first(where: { !["url", "loop", "autoplay"].contains($0) }) {
+                throw TriggerUnrenderable(path: "\(path).\(key)", detail: "animation key \"\(key)\"")
+            }
+            guard case .string(let url)? = fields["url"], url.range(of: "^https://[^\\s$]+$", options: .regularExpression) != nil else {
+                throw TriggerUnrenderable(path: "\(path).url", detail: "animation url must be a literal https URL")
+            }
+            for key in ["loop", "autoplay"] {
+                guard let flag = fields[key] else { continue }
+                guard case .bool = flag else { throw TriggerUnrenderable(path: "\(path).\(key)", detail: "animation \(key) must be true or false") }
             }
         }
 
@@ -531,5 +693,18 @@ internal enum TriggerLookCheck {
                 }
             }
         }
+    }
+}
+
+/// The height of a look with a root `aspectRatio`: its drawn width (the container's, capped by the
+/// root's maxWidth) over the ratio, clamped. Clamped, never refused: it depends on the device.
+internal enum TriggerAspect {
+    static let ratioRange: ClosedRange<Double> = 0.25...4
+    static let heightRange: ClosedRange<CGFloat> = 1...320
+
+    static func height(width: CGFloat, maxWidth: CGFloat?, ratio: CGFloat) -> CGFloat {
+        let drawn = min(width, maxWidth ?? width)
+        guard drawn.isFinite, drawn > 0, ratio > 0 else { return heightRange.lowerBound }
+        return min(max(drawn / ratio, heightRange.lowerBound), heightRange.upperBound)
     }
 }

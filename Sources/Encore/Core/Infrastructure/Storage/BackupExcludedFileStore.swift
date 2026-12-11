@@ -6,10 +6,11 @@
 import Foundation
 
 internal struct BackupExcludedFileStore: KeyValueStore, @unchecked Sendable {
-    /// `Application Support/Encore/NotBackedUp`.
-    static var defaultDirectory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
+    static var defaultDirectory: URL { directory(in: .current) }
+
+    /// `Application Support/Encore/NotBackedUp` under `location`.
+    static func directory(in location: StorageLocation) -> URL {
+        let base = location.applicationSupport ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("Encore", isDirectory: true).appendingPathComponent("NotBackedUp", isDirectory: true)
     }
 
@@ -19,7 +20,7 @@ internal struct BackupExcludedFileStore: KeyValueStore, @unchecked Sendable {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
-    init(directory: URL = Self.defaultDirectory, legacy: UserDefaults? = .standard) {
+    init(directory: URL = Self.defaultDirectory, legacy: UserDefaults? = StorageLocation.current.defaults) {
         self.directory = directory
         self.legacy = legacy
     }

@@ -5,6 +5,7 @@
 //  Recursive view renderer for Server-Driven UI elements
 //
 
+import Combine
 import SwiftUI
 import AVKit
 
@@ -19,6 +20,38 @@ struct SDUIDisplayRow {
     let display: Int
     let packed: Int
     let offer: Offer
+}
+
+/// An icon button's spoken name by its action and first glyph (an SF Symbol, or a ✕ or × character).
+/// Shared by the renderer and the sheet skin, which keeps it when it swaps the icon for an image.
+enum SDUIIconButtonLabel {
+    static func label(action: SDUIActionType?, glyph: String?, strings: SDKStrings) -> String? {
+        switch action {
+        case .close: return strings[.modalClose]
+        case .share: return strings[.shareButton]
+        case .setState:
+            switch glyph.flatMap(stateGlyph) {
+            case "xmark": return strings[.panelClose]
+            case .some: return strings[.navBack]
+            case nil: return nil
+            }
+        default: return nil
+        }
+    }
+
+    private static let stateGlyphs: Set<String> = ["chevron.left", "chevron.backward", "xmark"]
+
+    /// `name` or its nearest parent in `stateGlyphs`, trimming one SF Symbol modifier at a time.
+    /// A ✕ or × character, which a text button draws, reads as `xmark`.
+    private static func stateGlyph(_ name: String) -> String? {
+        if name == "\u{2715}" || name == "\u{00D7}" { return "xmark" }
+        var candidate = Substring(name)
+        while !stateGlyphs.contains(String(candidate)) {
+            guard let cut = candidate.lastIndex(of: "."), cut > candidate.startIndex else { return nil }
+            candidate = candidate[..<cut]
+        }
+        return String(candidate)
+    }
 }
 
 @available(iOS 17.0, *)
@@ -45,6 +78,10 @@ struct SDUIElementRenderer: View {
     /// Set by the enclosing `scrollAlignment: center` scroll view; gates the
     /// first offer card's width measurement in `renderForEach`.
     @Environment(\.sduiMeasuresCarouselItemWidth) private var measuresCarouselItemWidth
+    /// Set by an enclosing offer carousel; each offer card reports its frame there for scroll settles.
+    @Environment(\.sduiOfferCardFrames) private var offerCardFrames
+    /// Set by embedded offer rows: each offer cell reports its frame in this space, for the row-measured cap.
+    @Environment(\.sduiOfferRowsSpace) private var offerRowsSpace
 
     /// Set by `renderForEach` on the row itself. A view cannot read an
     /// environment value its own modifier sets, so the row is told directly and
@@ -53,17 +90,25 @@ struct SDUIElementRenderer: View {
 
     /// True when an ANCESTOR is an offer row.
     @Environment(\.sduiInsideOfferRow) private var inheritedInsideOfferRow
+    @Environment(\.sduiRowDrawsAdvertiserName) private var rowDrawsAdvertiserName
     @Environment(\.sduiInsideControl) private var insideControl
     /// The trigger tree's scale groups; nil elsewhere, where `scaleGroup` is ignored.
     @Environment(\.sduiScaleGroups) private var scaleGroups
-    @Environment(\.sduiTriggerTree) private var triggerTree
+    @Environment(\.sduiTriggerTree) var triggerTree
+    @Environment(\.sduiSkinLayer) private var skinLayer
     @Environment(\.sduiFrameCaps) private var frameCaps
+    @Environment(\.sduiVerticalSpacing) private var verticalSpacing
+    /// The state a leaving branch keeps drawing with; nil draws the context's own.
+    @Environment(\.sduiStateOverride) private var stateOverride
+    @Environment(\.sduiInFlowBranch) private var inFlowBranch
+    @Environment(\.sduiFlowActions) private var flowActions
 
     /// True when this node sits inside an offer row, at any depth.
     private var isInsideOfferRow: Bool { isOfferRow || inheritedInsideOfferRow }
 
     var body: some View {
         renderElement(element)
+            .modifier(SDUIHandOffTargetModifier(id: element.handOffTargetId, targets: context.handOffTargets))
             .background {
                 if let backgroundElement = elementStyle?.backgroundElement {
                     SDUIElementRenderer(element: backgroundElement, context: context, offer: offer, category: category, instructionStep: instructionStep)
@@ -74,6 +119,11 @@ struct SDUIElementRenderer: View {
                     SDUIElementRenderer(element: overlayElement, context: context, offer: offer, category: category, instructionStep: instructionStep)
                 }
             }
+            // Publish context, row offer and chip category for the modifiers that
+            // render sub-elements themselves (a `rotation3D` back face). The
+            // style overlay and background element render above instead, so
+            // ordinary elements read nothing from it.
+            .environment(\.sduiRenderEnvironment, SDUIRenderEnvironment(context: context, offer: offer, category: category, instructionStep: instructionStep))
             // Publish the row-scoped color binding values so generic
             // ViewModifiers (border, gradientBorder, background) that have no
             // SDUIContext can still resolve `{"binding": "..."}` colors.
@@ -84,33 +134,11 @@ struct SDUIElementRenderer: View {
             // A plain VALUE, so SwiftUI tracks it. Reading the state through
             // the context reference is not tracked, and a per-state style kept
             // whatever state it mounted with.
-            .environment(\.sduiCurrentState, context.currentState)
+            .environment(\.sduiCurrentState, stateOverride ?? context.currentState)
+            .environment(\.sduiFlowActions, flowActions ?? context.flowActions)
     }
 
-    private var elementStyle: SDUIStyle? {
-        switch element {
-        case .text(let config): config.style
-        case .systemImage(let config): config.style
-        case .asyncImage(let config): config.style
-        case .asyncVideo(let config): config.style
-        case .appIcon(let config): config.style
-        case .button(let config): config.style
-        case .vStack(let config), .hStack(let config), .zStack(let config): config.style
-        case .spacer(let config): config.style
-        case .shape(let config): config.style
-        case .gradient(let config): config.style
-        case .scrollView(let config): config.style
-        case .forEach(let config): config.style
-        case .group(let config): config.style
-        case .textField(let config): config.style
-        case .toggle(let config): config.style
-        case .slideButton(let config): config.style
-        case .confetti(let config): config.style
-        case .progress(let config): config.style
-        case .marquee(let config): config.style
-        case .conditional, .compactPageIndicator, .empty: nil
-        }
-    }
+    private var elementStyle: SDUIStyle? { element.style }
 
     /// Per-render color binding values: the current row offer's dominant color
     /// and the selected offer's dominant color. Merged on top of
@@ -146,6 +174,11 @@ struct SDUIElementRenderer: View {
     func resolveColor(_ color: SDUIColor?) -> Color? {
         context.resolveColor(color, extraValues: colorValues)
     }
+
+    /// `resolveColor` for a colour drawn as text (see `SDUIContext.resolveTextColor`).
+    func resolveTextColor(_ color: SDUIColor?) -> Color? {
+        context.resolveTextColor(color, extraValues: colorValues)
+    }
     
     @ViewBuilder
     private func renderElement(_ element: SDUIElement) -> some View {
@@ -179,7 +212,14 @@ struct SDUIElementRenderer: View {
         case .appIcon(let config):
             renderAppIcon(config)
         case .button(let config):
-            renderButton(config)
+            if config.action.type == .close {
+                // The SDK's own scene close stays hidden while the served screen draws a close of its own.
+                renderButton(config)
+                    .onAppear { context.servedCloseDidMount() }
+                    .onDisappear { context.servedCloseDidUnmount() }
+            } else {
+                renderButton(config)
+            }
         case .vStack(let config):
             renderVStack(config)
         case .hStack(let config):
@@ -218,6 +258,8 @@ struct SDUIElementRenderer: View {
             renderProgress(config)
         case .marquee(let config):
             renderMarquee(config)
+        case .scene(let config):
+            renderScene(config)
         case .empty:
             EmptyView()
         }
@@ -287,8 +329,12 @@ struct SDUIElementRenderer: View {
     }
     
     /// Internal, like `evaluateCondition` and `resolveTextBinding`, so a test can drive
-    /// the row path directly rather than the lookup helper this calls.
+    /// the row path directly rather than the lookup helper this calls. Cased last (`textCase`).
     func resolveText(_ config: SDUIText) -> String {
+        config.cased(uncasedText(config))
+    }
+
+    private func uncasedText(_ config: SDUIText) -> String {
         // Offer property first: it is the most specific source and never a template.
         if let key = config.propertyKey {
             return resolveOfferProperty(key) ?? ""
@@ -337,24 +383,35 @@ struct SDUIElementRenderer: View {
                 .fixedSize(horizontal: false, vertical: config.lineLimit == nil)
                 .modifier(SDUIStyleModifier(style: config.style))
         } else {
-            renderSingleText(config, effectiveLineSpacing: effectiveLineSpacing)
+            if let countUp = config.countUp {
+                SDUICountUpView(final: resolveText(config), spec: countUp) { shown in
+                    renderSingleText(config, effectiveLineSpacing: effectiveLineSpacing, shownText: shown)
+                }
+            } else if let fit = config.fit {
+                SDUIPrintText(text: resolveText(config), font: config.font ?? .unstyled, fit: fit,
+                              color: UIColor(resolveTextColor(config.color) ?? context.appearance.semanticColor(.label)),
+                              alignment: config.multilineAlignment)
+                    .modifier(SDUIStyleModifier(style: config.style))
+            } else {
+                renderSingleText(config, effectiveLineSpacing: effectiveLineSpacing)
+            }
         }
     }
 
     /// `scale` is a scale group's factor: the font is drawn at it and never shrinks further.
-    private func renderSingleText(_ config: SDUIText, effectiveLineSpacing: CGFloat, scale: CGFloat? = nil) -> some View {
-        let resolved = resolveText(config)
+    private func renderSingleText(_ config: SDUIText, effectiveLineSpacing: CGFloat, scale: CGFloat? = nil, shownText: String? = nil) -> some View {
+        let resolved = shownText ?? resolveText(config)
         let font = scale.map { (config.font ?? .unstyled).scaled($0) } ?? config.font
         #if DEBUG
         if let font, scale != nil { SDUIScaleGroups.recordDrawn(key: resolved, text: resolved, size: font.size) }
         #endif
-        let baseColor = resolveColor(config.color) ?? context.appearance.semanticColor(.label)
+        let baseColor = resolveTextColor(config.color) ?? context.appearance.semanticColor(.label)
 
         // A `*marked*` run only becomes a separate run when the author asked for
         // a highlight color; otherwise the markers stay literal and this is the
         // same single `Text` it always was.
         var text: Text
-        if let highlight = config.highlightColor.flatMap({ resolveColor($0) }) {
+        if let highlight = config.highlightColor.flatMap({ resolveTextColor($0) }) {
             text = Self.highlightedText(
                 resolved,
                 font: font,
@@ -393,7 +450,7 @@ struct SDUIElementRenderer: View {
                 minutes: context.resolveTemplateText(countdown.units?.minutes ?? ""),
                 seconds: context.resolveTemplateText(countdown.units?.seconds ?? "")
             )
-            texts = SDUIScaleMeasure.widestCountdownTexts(countdown.format, units: units)
+            texts = SDUIScaleMeasure.widestCountdownTexts(countdown.format, units: units, digit: SDUIScaleMeasure.widestDigit(config.font ?? .unstyled))
         } else {
             let resolved = resolveText(config)
             texts = [config.highlightColor == nil ? resolved : SDUIInlineMarkup.parse(resolved).map(\.text).joined()]
@@ -451,30 +508,21 @@ struct SDUIElementRenderer: View {
     /// `lineSpacing` that yields a total line height of `multiple x size`.
     /// Pure and `nonisolated` so the arithmetic is testable without a renderer.
     nonisolated static func lineSpacing(forTotalLineHeight multiple: CGFloat, font: SDUIFont) -> CGFloat {
-        let natural = UIFont.systemFont(ofSize: font.size, weight: font.weight.uiFontWeight).lineHeight
-        return multiple * font.size - natural
+        multiple * font.size - font.uiFont().lineHeight
     }
     
     /// Renders concatenated text segments (like SwiftUI's Text + Text)
     private func renderConcatenatedText(_ config: SDUIText, segments: [SDUITextSegment]) -> Text {
         // Use the shared font from config as default
         let defaultFont = config.font
-        let defaultColor = resolveColor(config.color) ?? context.appearance.semanticColor(.label)
+        let defaultColor = resolveTextColor(config.color) ?? context.appearance.semanticColor(.label)
 
         var result = TemplateText("", context: context.offerContext).text
 
         for segment in segments {
-            let segmentText = resolveSegmentText(segment)
             let font = segment.font ?? defaultFont
-            let color = resolveColor(segment.color) ?? defaultColor
-
-            // A property value is never templated, the same rule `resolveText` takes and
-            // the same one Android takes. It is admin-authored copy, so a `${...}` in it
-            // is a literal the admin typed, not a variable this SDK should resolve, and
-            // resolving it here would make the two platforms render the value differently.
-            var piece = segment.propertyKey == nil
-                ? TemplateText(segmentText, context: context.offerContext).text
-                : Text(segmentText)
+            let color = resolveTextColor(segment.color) ?? defaultColor
+            var piece = Text(displayedSegmentText(segment, in: config))
             if let font { piece = piece.applySDUIFont(font) } else { piece = piece.font(.body) }
             result = result + piece.foregroundColor(color)
         }
@@ -482,6 +530,14 @@ struct SDUIElementRenderer: View {
         return result
     }
     
+    /// A segment as drawn: templated, then in its text's casing. A property value is never templated, the same
+    /// rule `resolveText` takes and Android takes: a `${...}` in admin-authored copy is a literal the admin typed.
+    func displayedSegmentText(_ segment: SDUITextSegment, in config: SDUIText) -> String {
+        let segmentText = resolveSegmentText(segment)
+        let resolved = segment.propertyKey == nil ? TemplateText(segmentText, context: context.offerContext).resolved : segmentText
+        return config.cased(resolved)
+    }
+
     /// Resolves text from a segment, checking for bindings and substituting template
     /// placeholders. A `propertyKey` value is returned as-is and is NOT templated by the
     /// caller either. Internal for the same reason as `resolveText`.
@@ -533,6 +589,10 @@ struct SDUIElementRenderer: View {
         // Resolve template variables in static URLs (e.g., "${selectedOfferLogoUrl}")
         if let url = config.url {
             let resolved = context.resolveTemplateText(substituteHostItem(url))
+            #if DEBUG
+            // A harness's `fixture://` art, as scene textures resolve it (§19.4); release builds never see one.
+            if resolved.hasPrefix("fixture://"), SDUIDevConfig.fixtureRoot != nil { return SDUIDevConfig.fixtureURL(resolved)?.absoluteString }
+            #endif
             return resolved.contains("${") ? nil : resolved  // unresolved placeholder → no URL
         }
         return nil
@@ -576,25 +636,17 @@ struct SDUIElementRenderer: View {
             context.onOfferVisible?(resolvedOffer, idx, .creative)
         }
 
-        // A creative that fails to load is reported, not swallowed. It used to
-        // read as "never shown", which understates the denominator of every
-        // rate built on impressions.
-        //
-        // Deduped and offline-filtered by the reporter, because a row remounts
-        // on every scroll recycle and the errors service batches nothing.
+        // Reported, not swallowed, so impressions keep their denominator; the reporter dedupes row remounts.
         let onLoadFailed: ((SDUIImageLoadFailure) -> Void)? = isPrimaryCreative ? { failure in
             SDUICreativeFailureReporter.report(failure)
         } : nil
 
         // The logo tile stands in for the picture, so it carries the same name.
         let accessibilityLabel = Self.imageAccessibilityLabel(
-            binding: config.urlBinding, offer: targetOffer, strings: context.strings)
+            binding: config.urlBinding, offer: targetOffer, strings: context.strings,
+            nameDrawnAsText: offer != nil && rowDrawsAdvertiserName)
 
-        // Identity follows the OFFER as well as the url, matching Android's
-        // latch key. With creatives prewarmed the cache hit lands in the same
-        // update that cleared the image, so the probed view kept its identity
-        // and `onVisible` never re-ran: focus moving to a second featured gift
-        // reported nothing at all.
+        // Identity keys on the offer too (Android's latch key), so a prewarmed cache hit on a new featured offer re-runs `onVisible`.
         switch plan.content {
         case .image(let url):
             CachedAsyncImage(
@@ -605,8 +657,11 @@ struct SDUIElementRenderer: View {
                 onLoadFailed: onLoadFailed,
                 // Variants also draw the logo through the static `${selectedOfferLogoUrl}` template.
                 widthPoints: config.urlBinding == .offerLogoImage || config.url == "${selectedOfferLogoUrl}"
-                    ? SDUIImageLoader.logoWidthPoints : nil
+                    ? SDUIImageLoader.logoWidthPoints : nil,
+                capInsets: config.capInsets?.edgeInsets,
+                maxPixels: skinLayer ? SheetSkinPresentation.maxSkinImagePixels : nil
             )
+            .modifier(SDUIFillImageBound(active: contentMode == .fill))
             .modifier(SDUIImageAccessibility(label: accessibilityLabel))
             .id(SDUIFeaturedProbeIdentity(offerId: targetOffer?.id, url: url))
             .modifier(SDUIStyleModifier(style: config.style))
@@ -622,6 +677,7 @@ struct SDUIElementRenderer: View {
                 contentMode: contentMode,
                 onVisible: plan.probe == .tile ? reportImpression : nil
             )
+            .modifier(SDUIFillImageBound(active: contentMode == .fill))
             .modifier(SDUIImageAccessibility(label: accessibilityLabel))
             .id(SDUIFeaturedProbeIdentity(offerId: targetOffer?.id, url: logoURL))
             .modifier(SDUIStyleModifier(style: config.style))
@@ -679,25 +735,27 @@ struct SDUIElementRenderer: View {
                 label: SDUIElementRenderer(element: config.content, context: context, offer: offer, category: category, instructionStep: instructionStep)
                     .modifier(SDUIStyleModifier(style: config.style))
                     .contentShape(Rectangle())
+                    .modifier(SDUITouchTarget(side: triggerTree ? nil : config.touchTarget))
                     .environment(\.sduiInsideControl, true),
-                perform: { handleAction(config.action) }
+                perform: { handleTap(config) }
             )
             .disabled((config.disabled ?? false)
-                || (config.action.type == .claimOffer && !context.isClaimEnabled)
+                || context.claimBlocked(config.action)
                 || !context.allowsAction(config.action.type))
             // Same dimming the tap button applies. Without it a blocked claim
             // button looks live and does nothing when held.
             .opacity(Self.claimDisabledOpacity(
-                for: config.action.type, isClaimEnabled: context.isClaimEnabled))
+                for: config.action.type, isClaimEnabled: !context.claimBlocked(config.action)))
             .accessibilityIdentifier(Self.uiTestIdentifier(for: config.action.type))
-            .modifier(SDUIAccessibilityLabel(text: Self.iconOnlyAccessibilityLabel(for: config, strings: context.strings)))
+            .modifier(SDUIAccessibilityLabel(text: authoredAccessibilityText(config.accessibilityLabel)
+                ?? Self.iconOnlyAccessibilityLabel(for: config, strings: context.strings)))
         } else {
             renderTapButton(config)
         }
     }
 
     private func renderTapButton(_ config: SDUIButton) -> some View {
-        let isClaimDisabled = config.action.type == .claimOffer && !context.isClaimEnabled
+        let isClaimDisabled = context.claimBlocked(config.action)
         let isDisabled = (config.disabled ?? false) || isClaimDisabled || !context.allowsAction(config.action.type)
 
         // Render as a real `Button` rather than `.onTapGesture`. Inside a
@@ -709,18 +767,19 @@ struct SDUIElementRenderer: View {
         // sibling. A `Button` bounds hit-testing to the rendered region and
         // coordinates with the scroll gesture. This also matches `renderToggle`.
         return Button {
-            handleAction(config.action)
+            handleTap(config)
         } label: {
             SDUIElementRenderer(element: config.content, context: context, offer: offer, category: category, instructionStep: instructionStep)
                 .modifier(SDUIStyleModifier(style: config.style))
                 .contentShape(Rectangle())
+                .modifier(SDUITouchTarget(side: triggerTree ? nil : config.touchTarget))
                 .environment(\.sduiInsideControl, true)
         }
         .modifier(SDUIButtonPressModifier(pressed: config.pressedStyle))
         .contentShape(Rectangle())
         .disabled(isDisabled)
         .opacity(Self.claimDisabledOpacity(
-            for: config.action.type, isClaimEnabled: context.isClaimEnabled))
+            for: config.action.type, isClaimEnabled: !context.claimBlocked(config.action)))
         // UI-test hooks: every claim button (one per carousel card) carries a
         // per-card id so XCUITest can target a specific card's CTA and assert
         // non-leading cards are tappable (regression guard for #2); the sheet's
@@ -729,7 +788,7 @@ struct SDUIElementRenderer: View {
         .modifier(SDUIAccessibilityLabel(text: authoredAccessibilityText(config.accessibilityLabel)
             ?? Self.iconOnlyAccessibilityLabel(for: config, strings: context.strings)))
         .modifier(SDUIAccessibilityHint(text: authoredAccessibilityText(config.accessibilityHint)))
-        .modifier(SDUINestedAccessibilityActions(actions: nestedAccessibilityActions(config), perform: handleAction))
+        .modifier(SDUINestedAccessibilityActions(actions: nestedAccessibilityActions(config), perform: performNestedAccessibilityAction))
     }
 
     /// The buttons a tap could fire inside `element` (a card's arrow and x), depth first: only a
@@ -750,19 +809,24 @@ struct SDUIElementRenderer: View {
     private func nestedButtons(inChild child: SDUIElement) -> [SDUIButton] {
         guard case .button(let button) = child else { return nestedButtons(in: child) }
         let live = !(button.disabled ?? false) && !button.isHoldButton
-            && !(button.action.type == .claimOffer && !context.isClaimEnabled)
+            && !context.claimBlocked(button.action)
             && context.allowsAction(button.action.type)
         return (live ? [button] : []) + nestedButtons(in: button.content)
     }
 
     /// A button's content reads to VoiceOver as one element, so the buttons inside it are its custom
     /// actions, each named as the look names it (its spoken label, else an icon's built-in name).
-    func nestedAccessibilityActions(_ config: SDUIButton) -> [(label: String, action: SDUIAction)] {
+    func nestedAccessibilityActions(_ config: SDUIButton) -> [SDUINestedAccessibilityAction] {
         nestedButtons(in: config.content).compactMap { button in
             let label = authoredAccessibilityText(button.accessibilityLabel) ?? Self.iconOnlyAccessibilityLabel(for: button, strings: context.strings)
             guard let label, !label.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-            return (label, button.action)
+            return (label, button.action, button.elementId?.value)
         }
+    }
+
+    /// Fires a VoiceOver custom action as its button's tap would, under that button's `elementId`.
+    func performNestedAccessibilityAction(_ entry: SDUINestedAccessibilityAction) {
+        handleAction(entry.action, elementId: entry.elementId)
     }
 
     /// An authored a11y label or hint with `${...}` resolved, against this button's own offer row
@@ -777,26 +841,31 @@ struct SDUIElementRenderer: View {
     /// named by its first glyph only, as on Android: any other glyph is left alone.
     static func iconOnlyAccessibilityLabel(for config: SDUIButton, strings: SDKStrings) -> String? {
         guard !containsText(config.content) else { return nil }
-        switch config.action.type {
-        case .close: return strings[.modalClose]
-        case .share: return strings[.shareButton]
-        case .setState:
-            switch systemImageNames(config.content).first.flatMap(stateGlyph) {
-            case "xmark": return strings[.panelClose]
-            case .some: return strings[.navBack]
-            case nil: return nil
-            }
-        default: return nil
-        }
+        return SDUIIconButtonLabel.label(action: config.action.type, glyph: systemImageNames(config.content).first, strings: strings)
     }
 
     /// An offer-bound image's spoken name (`card.image` with the advertiser's name);
-    /// nil for static artwork and a step's image, which are decorative. Same rule as Android.
-    static func imageAccessibilityLabel(binding: SDUICreativeBinding?, offer: Offer?, strings: SDKStrings) -> String? {
-        guard let binding, binding != .instructionImage,
+    /// nil for static artwork, a step's image, and any offer image in a row that already prints the advertiser's
+    /// name (`nameDrawnAsText`), so the name is read once instead of once per creative and logo.
+    static func imageAccessibilityLabel(binding: SDUICreativeBinding?, offer: Offer?, strings: SDKStrings,
+                                        nameDrawnAsText: Bool = false) -> String? {
+        guard let binding, binding != .instructionImage, !nameDrawnAsText,
               let name = offer?.advertiserName, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
         return strings.format(.cardImage, ["offerName": name])
+    }
+
+    /// Whether `element` always prints its offer's advertiser name where VoiceOver reads it. A conditional, a
+    /// nested loop and an image's fallback may not draw, a hidden subtree is skipped, and a button's authored label
+    /// replaces its text.
+    static func drawsAdvertiserName(_ element: SDUIElement) -> Bool {
+        if element.style?.accessibilityHidden == true { return false }
+        switch element {
+        case .text(let text): return text.textBinding == .offerAdvertiserName
+        case .conditional, .forEach, .asyncImage: return false
+        case .button(let button) where button.accessibilityLabel != nil: return false
+        default: return element.children.contains(where: drawsAdvertiserName)
+        }
     }
 
     /// A glyph outside a button is decorative, as on Android: VoiceOver would
@@ -809,18 +878,6 @@ struct SDUIElementRenderer: View {
     /// The host app icon's spoken name: the dashboard `appName`.
     static func appIconAccessibilityLabel(_ variables: [String: String]) -> String? {
         variables["appName"].flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-    }
-
-    private static let stateGlyphs: Set<String> = ["chevron.left", "chevron.backward", "xmark"]
-
-    /// `name` or its nearest parent in `stateGlyphs`, trimming one SF Symbol modifier at a time.
-    private static func stateGlyph(_ name: String) -> String? {
-        var candidate = Substring(name)
-        while !stateGlyphs.contains(String(candidate)) {
-            guard let cut = candidate.lastIndex(of: "."), cut > candidate.startIndex else { return nil }
-            candidate = candidate[..<cut]
-        }
-        return String(candidate)
     }
 
     private static func systemImageNames(_ element: SDUIElement) -> [String] {
@@ -836,8 +893,8 @@ struct SDUIElementRenderer: View {
     /// Selects `selected` for a `selectOffer` action. Shared by the generic
     /// action dispatch and the direct carousel card button, so both paths
     /// promote, animate and write the selection identically.
-    private func selectOffer(_ selected: Offer, action: SDUIAction) {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    private func selectOffer(_ selected: Offer, action: SDUIAction, isRowTap: Bool) {
+        if action.haptic == nil { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         // Promote BEFORE selecting, so `selectOffer` resolves `currentIndex`
         // against the list the user will see rather than the one it is
         // replacing. The reorder itself is not animated: SwiftUI's default
@@ -853,13 +910,12 @@ struct SDUIElementRenderer: View {
         withAnimation(.easeInOut(duration: 0.25)) {
             context.selectOffer(selected, primaryKey: action.targetKey ?? "selectedOfferId")
         }
+        // A row's tap only, as for `setOfferIndex`: outside a row the fallback offer was not picked by anyone.
+        if isRowTap { context.onOfferSelected?(selected) }
     }
 
-    /// How far a button is dimmed when the host has blocked claiming.
-    ///
-    /// Shared by the tap and hold paths. It was duplicated, and the hold path
-    /// simply omitted it, so a blocked claim button looked live while doing
-    /// nothing.
+    /// How far a claim button is dimmed when it can't act (`isClaimEnabled` false: claims off and no `onFailureState`).
+    /// Shared by the tap and hold paths, so a blocked claim button never looks live.
     static func claimDisabledOpacity(for action: SDUIActionType, isClaimEnabled: Bool) -> Double {
         action == .claimOffer && !isClaimEnabled ? 0.4 : 1.0
     }
@@ -874,25 +930,33 @@ struct SDUIElementRenderer: View {
         }
     }
 
-    /// Handle button actions - state machine actions are handled internally, others are delegated
-    ///
-    /// `internal` so a test can drive the real dispatch directly. Hosting a
-    /// button per case and tapping it is what made the SDUI suite flaky:
-    /// window churn, not the code under test. Same reason `evaluateCondition`
-    /// and `resolveValueRef` are internal.
-    func handleAction(_ action: SDUIAction) {
+    /// A served button's tap: its action, reported with the button's `elementId`.
+    func handleTap(_ config: SDUIButton) {
+        handleAction(config.action, elementId: config.elementId?.value)
+    }
+
+    /// A completed slide: its action, reported with the slide button's `elementId`.
+    func handleSlide(_ config: SDUISlideButton) {
+        handleAction(config.action, elementId: config.elementId?.value)
+    }
+
+    /// Runs a tapped action: state machine actions here, the rest delegated. `internal` so a test drives the real
+    /// dispatch, not a hosted button (window churn made the suite flaky).
+    func handleAction(_ action: SDUIAction, elementId: String? = nil) {
         guard context.allowsAction(action.type) else {
             Logger.debug("[SDUI] \(action.type) ignored: a Yes is waiting for the server")
             return
         }
-        // Track button tap analytics
-        context.trackButtonTap(actionType: action.type)
-        
+        // The row's own offer and chip's category, never the selection: outside a list both stay absent.
+        context.trackButtonTap(actionType: action.type, elementId: elementId, campaignId: offer?.id, categoryName: category)
+        // An authored beat replaces the built-in one, so a setState never plays two.
+        if let haptic = action.haptic { SDUIHapticPlayer.play(haptic) }
+
         switch action.type {
         case .setState:
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            if action.haptic == nil { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
             if let newState = action.setState {
-                context.setState(newState)
+                context.setState(newState, transition: action.transition)
             }
         case .setValue:
             // Handle setValue action internally (also tracks value set)
@@ -909,7 +973,7 @@ struct SDUIElementRenderer: View {
             // Analytics: the tap is captured by `trackButtonTap` above; each
             // field write emits `SDUIValueSetEvent` via `context.selectOffer`.
             if let selected = (offer ?? context.currentOffer) {
-                selectOffer(selected, action: action)
+                selectOffer(selected, action: action, isRowTap: offer != nil)
             }
         case .setOfferIndex:
             // Moves what the sheet is focused on. Resolved against the DISPLAY
@@ -917,12 +981,21 @@ struct SDUIElementRenderer: View {
             // `offerIndexEquals`, all of which are display-ordered too.
             let count = context.offers.count
             if let target = action.resolvedOfferIndex(focused: context.focusedIndex, count: count) {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if action.haptic == nil { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
                 context.setOfferIndex(target, primaryKey: action.targetKey ?? "selectedOfferId")
+                // A row's tap only: a pager arrow outside the rows selects nothing for embedded rows to claim.
+                if offer != nil, let selected = context.selectedOffer { context.onOfferSelected?(selected) }
             }
         case .claimOffer:
-            // Increment offers claimed counter for analytics
-            context.incrementOffersClaimed()
+            // `selectRow`: a row's card that claims its own offer makes it the selection first, so the screens after
+            // the claim name it. Opt-in: variants that claim from a row today keep their selection and focus. Silent
+            // (no value event), as on Android: the claim's tap already reports the campaign.
+            if action.selectRow == true, let offer, context.selectedOffer?.id != offer.id,
+               let index = context.offers.firstIndex(where: { $0.id == offer.id }) {
+                context.setOfferIndex(index)
+            }
+            // Increment offers claimed counter for analytics; with claims off the tap only goes to its onFailureState.
+            if context.isClaimEnabled { context.incrementOffersClaimed() }
             // Delegate to external handler
             context.onAction(action, offer ?? context.currentOffer)
         case .close, .openUrl, .triggerIAP, .submitLead, .share, .reportCompletion:
@@ -941,7 +1014,7 @@ struct SDUIElementRenderer: View {
     @ViewBuilder
     private func renderVStack(_ config: SDUIStack) -> some View {
         let alignment = config.alignment?.horizontalAlignment ?? .center
-        let spacing = config.spacing ?? 0
+        let spacing = SDUIVerticalSpacing.stackSpacing(config.spacing, factor: SDUIVerticalSpacing.childScale(config.style, factor: verticalSpacing))
         if config.lazy == true {
             LazyVStack(alignment: alignment, spacing: spacing) {
                 ForEach(Array(config.children.enumerated()), id: \.offset) { _, child in
@@ -1043,11 +1116,16 @@ struct SDUIElementRenderer: View {
         let alignment = config.alignment?.alignment ?? .center
         let children = ForEach(Array(config.children.enumerated()), id: \.offset) { _, child in
             SDUIElementRenderer(element: child, context: context, offer: offer, category: category, instructionStep: instructionStep, isCurrentPage: isCurrentPage)
+                .environment(\.sduiSkinLayer, skinLayer || config.skinLayer == true)
         }
         // A trigger zStack under a capped frame hugs its content; its own frame, if any, sets the
         // caps for its children, so the stack reads the ones around it.
         if triggerTree, frameCaps.horizontal || frameCaps.vertical {
             SDUITriggerZStackLayout(alignment: alignment, fills: config.children.map(SDUITriggerZStackLayout.fills), caps: frameCaps) { children }
+                .modifier(SDUIStyleModifier(style: config.style))
+        } else if config.skinLayer == true {
+            // A skin layer takes its host's box exactly, as on web and Android; a fill image would otherwise grow it past the host.
+            Color.clear.overlay(alignment: alignment) { ZStack(alignment: alignment) { children } }
                 .modifier(SDUIStyleModifier(style: config.style))
         } else {
             ZStack(alignment: alignment) { children }
@@ -1088,16 +1166,24 @@ struct SDUIElementRenderer: View {
     }
     
     // MARK: - Shape Renderer
-    
+
+    private static func alpha(_ color: Color) -> CGFloat { UIColor(color).cgColor.alpha }
+
     @ViewBuilder
     private func renderShape(_ config: SDUIShape) -> some View {
         let fillColor = resolveColor(config.fillColor) ?? Color.clear
         
         switch config.type {
         case .rectangle:
+            let stroke = resolveColor(config.strokeColor)
             Rectangle().fill(fillColor)
-                .modifier(SDUIStrokeModifier(shape: Rectangle(), color: resolveColor(config.strokeColor), width: config.strokeWidth))
-                .modifier(SDUIStyleModifier(style: config.style))
+                .modifier(SDUIStrokeModifier(shape: Rectangle(), color: stroke, width: config.strokeWidth))
+                .modifier(SDUIStyleModifier(style: SDUIVerticalSpacing.spacerStyle(
+                    config,
+                    fillAlpha: resolveColor(config.fillColor).map(Self.alpha),
+                    strokeAlpha: stroke.map(Self.alpha),
+                    factor: verticalSpacing
+                )))
         case .roundedRectangle:
             RoundedRectangle(cornerRadius: config.cornerRadius ?? 0).fill(fillColor)
                 .modifier(SDUIStrokeModifier(shape: RoundedRectangle(cornerRadius: config.cornerRadius ?? 0), color: resolveColor(config.strokeColor), width: config.strokeWidth))
@@ -1160,6 +1246,16 @@ struct SDUIElementRenderer: View {
                 instructionStep: instructionStep
             )
         }
+    }
+
+    /// Whether this scroll view draws its content past its own bounds.
+    ///
+    /// Horizontal only, so a carousel keeps its card shadows and its peeking
+    /// neighbours. A vertical list clips, as Android's `verticalScroll` and
+    /// `LazyColumn` do: unclipped, its scrolled cards draw over the header
+    /// and close button above it.
+    static func disablesScrollClip(_ config: SDUIScrollView) -> Bool {
+        (config.axis ?? .vertical) == .horizontal
     }
 
     /// Whether this scroll view owns the carousel's `currentIndex`.
@@ -1323,8 +1419,12 @@ struct SDUIElementRenderer: View {
            buttonConfig.action.type == .selectOffer,
            buttonConfig.resolvedHoldDuration == nil {
             Button {
-                context.trackButtonTap(actionType: buttonConfig.action.type)
-                selectOffer(offer, action: buttonConfig.action)
+                // `handleAction`'s `.selectOffer` path, for this row's offer.
+                let action = buttonConfig.action
+                guard context.allowsAction(action.type) else { return }
+                context.trackButtonTap(actionType: action.type, elementId: buttonConfig.elementId?.value, campaignId: offer.id, categoryName: category)
+                if let haptic = action.haptic { SDUIHapticPlayer.play(haptic) }
+                selectOffer(offer, action: action, isRowTap: true)
             } label: {
                 SDUIElementRenderer(
                     element: buttonConfig.content,
@@ -1469,7 +1569,7 @@ struct SDUIElementRenderer: View {
             }
             .allowsHitTesting(false)
         }
-        .id(index)
+        .environment(\.sduiRowDrawsAdvertiserName, Self.drawsAdvertiserName(config.itemTemplate))
         // The position is resolved when the probe FIRES, not when the row is
         // built. `offerDisplayOrder` is applied by `initializeFromConfig` in
         // the root's `.onAppear`, and `promoteOffer` reorders at runtime, so a
@@ -1505,6 +1605,13 @@ struct SDUIElementRenderer: View {
         // produces. Android has applied it that way since its SDUI port; iOS
         // decoded the field and applied it nowhere.
         .modifier(SDUIStyleModifier(style: config.style))
+        .modifier(SDUIOfferCardFrameProbe(frames: offerCardFrames, campaignId: offerItem.id))
+        .modifier(OfferRowFrameReporter(space: offerRowsSpace, id: offerItem.id))
+        // LAST, on purpose: this is the id `.scrollPosition(id:)` resolves the settled card by. Under the
+        // card-frame probe above (active on iOS 18 and later, in a horizontal snapping offer carousel
+        // whose scroll view has a served `elementId`), it was never resolved: the selection, and a Claim
+        // outside the carousel, stayed on the first or last tapped offer. See SDUICarouselSelectionTests.
+        .id(index)
     }
 
     /// Whether the (top-level) style of an item template carries a
@@ -1535,6 +1642,48 @@ struct SDUIElementRenderer: View {
         )
     }
     
+    // MARK: - Scene
+
+    /// A 3D scene (scene-v1). The presentation already chose `ui.fallback` when it can't play.
+    private func renderScene(_ config: SDUIScene) -> some View {
+        SDUISceneView(scene: config, context: context)
+            .modifier(SDUIStyleModifier(style: config.style))
+    }
+
+    /// A scene's emit (setState / setValue / close only, D18). It is the machine acting, not a tap: no
+    /// `button_tapped`, and no default haptic (the scene plays its own score).
+    func handleSceneEmit(_ action: SDUIAction) {
+        Self.handleSceneEmit(action, in: context)
+    }
+
+    /// A scene's emit, routed as the machine's. Static over the context, so a persisted host holds the
+    /// context weakly (round 6 P2-6); gated like a tap while a Yes waits for the server (P2-4).
+    static func handleSceneEmit(_ action: SDUIAction, in context: SDUIContext) {
+        guard context.allowsAction(action.type) else {
+            Logger.debug("[SCENE] emit \(action.type) ignored: a Yes is waiting for the server")
+            return
+        }
+        switch action.type {
+        case .setState:
+            // As a timed action: the transition plays and the entered state's onEnter runs.
+            guard let state = action.setState, let onEnter = context.setState(state, transition: action.transition) else { return }
+            context.performTimedAction(onEnter)
+        case .setValue:
+            // The machine's write, not the user's: untracked, as the scene's own state writes are.
+            guard let key = action.setValueKey, let value = action.setValueValue else { return }
+            guard !SDUIScene.isReservedValueKey(key, selectionKeys: context.selectionKeys) else {
+                Logger.warn(.presentation, "[SCENE] emit setValue \(key) refused: the selection and scene states are the SDK's")
+                return
+            }
+            context.values[key] = value
+        case .close:
+            // The flow finished: reported as flow_completed, not as the user tapping close.
+            (context.onFlowAction ?? context.onAction)(action, nil)
+        default:
+            Logger.warn(.presentation, "[SCENE] emit \(action.type) refused")
+        }
+    }
+
     // MARK: - Confetti Renderer
 
     /// Renders a native one-shot confetti burst. Fills its container by default
@@ -1563,13 +1712,8 @@ struct SDUIElementRenderer: View {
 
     // MARK: - Conditional Renderer
 
-    /// Internal rather than private so tests can drive the REAL evaluator.
-    ///
-    /// The alternative was hosting a view per case to observe which branch
-    /// rendered, which is both slow and, at this suite's scale, enough to kill
-    /// the test process. `SDUIDataDrivenTests` previously kept a hand-copied
-    /// mirror of this logic, which could agree with itself while the renderer
-    /// was wrong.
+    /// Internal so tests drive the real evaluator rather than hosting a view per case or keeping a hand-copied
+    /// mirror that could agree with itself while the renderer was wrong.
     func evaluateCondition(_ condition: SDUICondition) -> Bool {
         switch condition {
         case .hasMultipleOffers:
@@ -1580,7 +1724,7 @@ struct SDUIElementRenderer: View {
             return isCurrentPage
         // NEW: Generic state machine conditions
         case .stateEquals(let state):
-            return context.isState(state)
+            return (stateOverride ?? context.currentState) == state
         // Row-aware, like the text: a card's own value (or its hidden prize) gates its lines.
         case .valueEquals(let key, let value):
             return context.textValues(row: offer)[key] == value
@@ -1657,7 +1801,7 @@ struct SDUIElementRenderer: View {
         case .binding(let key):
             return context.textValues(row: offer)[key]
         case .state:
-            return context.currentState
+            return stateOverride ?? context.currentState
         case .offerIndex:
             return currentOfferIndex.map(String.init)
         case .offerAttribute(let attribute):
@@ -1687,10 +1831,11 @@ struct SDUIElementRenderer: View {
         }
     }
     
-    @ViewBuilder
     private func renderConditional(_ config: SDUIConditional) -> some View {
         Group {
-            if evaluateCondition(config.condition) {
+            if config.condition.readsState {
+                renderStateConditional(config)
+            } else if evaluateCondition(config.condition) {
                 SDUIElementRenderer(element: config.ifTrue, context: context, offer: offer, category: category, instructionStep: instructionStep, isCurrentPage: isCurrentPage)
             } else if let ifFalse = config.ifFalse {
                 SDUIElementRenderer(element: ifFalse, context: context, offer: offer, category: category, instructionStep: instructionStep, isCurrentPage: isCurrentPage)
@@ -1701,7 +1846,58 @@ struct SDUIElementRenderer: View {
         // a carousel's explicit tap-to-scroll animation.
         .transition(.identity)
     }
-    
+
+    /// A conditional the state decides: each branch keeps one place in the tree, so the branch a `setState`
+    /// removes keeps its own state while it leaves, drawn over the other out of layout until its exits end.
+    @ViewBuilder
+    private func renderStateConditional(_ config: SDUIConditional) -> some View {
+        let current = evaluateCondition(config.condition)
+        let flow = movingTransition(config.condition)
+        let wasTrue = flow.flatMap { $0.leavingGone ? nil : config.condition.stateResult($0.from) }
+        let trueRole: SDUIFlowRole? = flow == nil ? nil : (current ? .arriving : (wasTrue == true ? .leaving : nil))
+        let falseRole: SDUIFlowRole? = flow == nil ? nil : (!current ? .arriving : (wasTrue == false ? .leaving : nil))
+        let branches = Group {
+            if current || trueRole == .leaving {
+                SDUIFlowBranch(transition: flow, role: trueRole) {
+                    SDUIElementRenderer(element: config.ifTrue, context: context, offer: offer, category: category, instructionStep: instructionStep, isCurrentPage: isCurrentPage)
+                }
+            }
+            if let ifFalse = config.ifFalse, !current || falseRole == .leaving {
+                SDUIFlowBranch(transition: flow, role: falseRole) {
+                    SDUIElementRenderer(element: ifFalse, context: context, offer: offer, category: category, instructionStep: instructionStep, isCurrentPage: isCurrentPage)
+                }
+            }
+        }
+        // Nothing drawn and nothing moving: no container, so the parent stack gets no child and no spacing, as before.
+        if flow == nil, drawsNothing(current ? config.ifTrue : config.ifFalse) {
+            EmptyView()
+        } else if #available(iOS 16.0, *) {
+            SDUIFlowLayout { branches }
+        } else {
+            ZStack { branches }
+        }
+    }
+
+    /// Whether a still branch renders no view: absent, `empty`, or a conditional whose showing branch draws nothing.
+    private func drawsNothing(_ element: SDUIElement?) -> Bool {
+        guard let element else { return true }
+        switch element {
+        case .empty: return true
+        case .conditional(let c):
+            if c.condition.readsState, movingTransition(c.condition) != nil { return false }
+            return drawsNothing(evaluateCondition(c.condition) ? c.ifTrue : c.ifFalse)
+        default: return false
+        }
+    }
+
+    /// The running transition when it changes this condition and no ancestor branch is already moving.
+    private func movingTransition(_ condition: SDUICondition) -> SDUIStateTransition? {
+        guard let transition = context.stateTransition, !inFlowBranch, stateOverride == nil,
+              let was = condition.stateResult(transition.from), let now = condition.stateResult(transition.to), was != now
+        else { return nil }
+        return transition
+    }
+
     // MARK: - Group Renderer
 
     private func renderGroup(_ config: SDUIGroup) -> some View {
@@ -1742,7 +1938,7 @@ struct SDUIElementRenderer: View {
 
     private func renderSlideButton(_ config: SDUISlideButton) -> some View {
         SDUISlideButtonView(config: config, onComplete: {
-            handleAction(config.action)
+            handleSlide(config)
         }, context: context)
     }
 }
@@ -1823,10 +2019,13 @@ private struct SDUISemanticScrollViewRenderer: View {
     private func scrollView(contentMargin: CGFloat?) -> some View {
         let scrollView = ScrollView(axis, showsIndicators: config.showsIndicators ?? true) {
             SDUIElementRenderer(element: config.content, context: context, offer: offer, category: category, instructionStep: instructionStep)
+                // The space each offer card reports its frame in, for the settle's centred offer.
+                .coordinateSpace(.named(SDUIOfferCardFrames.contentSpace))
         }
         .applyScrollTargetBehavior(config.scrollTargetBehavior)
         .applyContentMargin(contentMargin, axis: axis)
-        .scrollClipDisabled(true)
+        .modifier(SDUIScrollSettleModifier(context: context, scrollView: config))
+        .scrollClipDisabled(SDUIElementRenderer.disablesScrollClip(config))
 
         if hasScrollTarget {
             scrollView
@@ -1960,7 +2159,7 @@ private struct SDUIScrollViewRenderer: View {
         }
         .applyScrollTargetBehavior(config.scrollTargetBehavior)
         .applyContentMargin(usesCenteredGeometry ? nil : contentMargin, axis: axis)
-        .scrollClipDisabled(true)
+        .scrollClipDisabled(SDUIElementRenderer.disablesScrollClip(config))
     }
 
     @ViewBuilder
@@ -2030,6 +2229,131 @@ extension SDUIScrollLayout {
             return config.children.lazy.compactMap(fixedWidth(of:)).first
         default:
             return nil
+        }
+    }
+}
+
+// MARK: - Scroll Settles
+
+/// Records where the user left a served scroll view, for session replay's scroll summary.
+/// iOS 18 and later only: earlier releases have no scroll phase to tell a user scroll from the SDK's own.
+@available(iOS 17.0, *)
+struct SDUIScrollSettleModifier: ViewModifier {
+    @ObservedObject var context: SDUIContext
+    @Environment(\.layoutDirection) private var layoutDirection
+    let elementId: String?
+    let axis: SDUIScrollAxis
+    let namesCentredOffer: Bool
+
+    init(context: SDUIContext, scrollView config: SDUIScrollView) {
+        self.context = context
+        elementId = config.elementId?.value
+        axis = config.axis ?? .vertical
+        namesCentredOffer = Self.namesCentredOffer(config)
+    }
+
+    /// The offer whose card is nearest the visible centre, and only on an offer carousel; never the selection.
+    func settledCampaignId(visibleCentreX: CGFloat?) -> String? {
+        guard namesCentredOffer, let elementId, let visibleCentreX else { return nil }
+        return context.offerCardFrames(in: elementId).centred(at: visibleCentreX)
+    }
+
+    /// Records one user settle at `offsetPt`; nothing for a scroll view with no served id.
+    func recordSettle(offsetPt: Double, visibleCentreX: CGFloat?) {
+        guard let elementId else { return }
+        context.recordScrollSettle(
+            elementId: elementId, axis: axis, offsetPt: offsetPt, campaignId: settledCampaignId(visibleCentreX: visibleCentreX)
+        )
+    }
+
+    /// The visible centre in the cards' content space. `containerSize` leaves out the insets, so `visibleRect` it is.
+    /// Nil right to left, where ScrollGeometry is mirrored against the cards' frames (measured on iOS 18.1).
+    static func visibleCentreX(visibleRect: CGRect, layoutDirection: LayoutDirection) -> CGFloat? {
+        layoutDirection == .leftToRight ? visibleRect.midX : nil
+    }
+
+    /// An offer carousel: a horizontal scroll view that snaps and holds an offers forEach, as on Android.
+    static func namesCentredOffer(_ config: SDUIScrollView) -> Bool {
+        config.axis == .horizontal && config.scrollTargetBehavior != nil && containsOffersForEach(config.content)
+    }
+
+    private static func containsOffersForEach(_ element: SDUIElement) -> Bool {
+        if case .forEach(let each) = element, each.dataSource == .offers { return true }
+        return element.children.contains(where: containsOffersForEach)
+    }
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                // Set or cleared on every scroll view, so a card reports only to its innermost one.
+                .environment(\.sduiOfferCardFrames, namesCentredOffer ? elementId.map(context.offerCardFrames(in:)) : nil)
+                .onScrollPhaseChange { old, new, phase in
+                    guard new == .idle, old == .interacting || old == .decelerating else { return }
+                    let geometry = phase.geometry
+                    recordSettle(
+                        offsetPt: Self.leadingOffset(
+                            axis: axis,
+                            contentOffset: geometry.contentOffset,
+                            leadingInset: axis == .horizontal ? geometry.contentInsets.leading : geometry.contentInsets.top
+                        ),
+                        visibleCentreX: Self.visibleCentreX(visibleRect: geometry.visibleRect, layoutDirection: layoutDirection)
+                    )
+                }
+        } else {
+            content
+        }
+    }
+
+    /// Points from the content's leading edge to the visible area's: the inset is added back, so rest is 0.
+    static func leadingOffset(axis: SDUIScrollAxis, contentOffset: CGPoint, leadingInset: CGFloat) -> Double {
+        let raw = axis == .horizontal ? contentOffset.x : contentOffset.y
+        return max(0, Double(raw + leadingInset))
+    }
+}
+
+/// Where each offer card of one carousel is laid out in its content space, keyed by campaign id, then by card.
+/// A reference type, so a card that moves writes here without re-rendering the sheet.
+@MainActor
+final class SDUIOfferCardFrames {
+    /// The coordinate space a carousel gives its content; each card measures against the nearest one.
+    nonisolated static let contentSpace = "sdui.offerCarouselContent"
+    private var frames: [String: [UUID: CGRect]] = [:]
+
+    func place(_ campaignId: String, card: UUID, frame: CGRect) { frames[campaignId, default: [:]][card] = frame }
+    /// Only `card`'s own entry, so a remounted card's frame survives the old card's late disappear.
+    func remove(_ campaignId: String, card: UUID) {
+        frames[campaignId]?[card] = nil
+        if frames[campaignId]?.isEmpty == true { frames[campaignId] = nil }
+    }
+    func frame(of campaignId: String) -> CGRect? { frames[campaignId]?.count == 1 ? frames[campaignId]?.values.first : nil }
+
+    /// The card whose centre is nearest `centreX`. Nil when none is laid out, on a tie, or when one offer has two
+    /// cards (a repeated offer, or two scroll views sharing an id), because then a wrong offer is possible.
+    func centred(at centreX: CGFloat) -> String? {
+        guard frames.values.allSatisfy({ $0.count == 1 }) else { return nil }
+        let ranked = frames.compactMap { id, cards in cards.values.first.map { (id, abs($0.midX - centreX)) } }
+            .sorted { $0.1 < $1.1 }
+        guard let nearest = ranked.first, ranked.dropFirst().first?.1 != nearest.1 else { return nil }
+        return nearest.0
+    }
+}
+
+/// Reports an offer card's frame in its carousel's content space, so a settle can find the centred card.
+@available(iOS 17.0, *)
+struct SDUIOfferCardFrameProbe: ViewModifier {
+    let frames: SDUIOfferCardFrames?
+    let campaignId: String
+    @State private var card = UUID()
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), let frames {
+            content
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SDUIOfferCardFrames.contentSpace)) } action: {
+                    frames.place(campaignId, card: card, frame: $0)
+                }
+                .onDisappear { frames.remove(campaignId, card: card) }
+        } else {
+            content
         }
     }
 }
@@ -2151,7 +2475,8 @@ private struct SDUISlideButtonView: View {
                                         isCompleted = true
                                         dragOffset = maxDrag
                                     }
-                                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                    // An authored `action.haptic` replaces the built-in beat (round 4 P2-8).
+                                    if config.action.haptic == nil { UINotificationFeedbackGenerator().notificationOccurred(.success) }
                                     onComplete()
                                 } else {
                                     withAnimation(.spring(response: 0.3)) {
@@ -2268,8 +2593,11 @@ private struct SDUITextFieldView: View {
 /// Observable wrapper for AVPlayer with preloading support
 @available(iOS 17.0, *)
 private class VideoPlayerViewModel: ObservableObject {
-    @Published var player: AVPlayer?
-    @Published var isReady = false
+    /// Declared, so the default getter never reflects over this class's fields.
+    let objectWillChange = ObservableObjectPublisher()
+
+    @DirectPublished var player: AVPlayer?
+    @DirectPublished var isReady = false
     
     private var loopObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
@@ -2426,7 +2754,7 @@ private class PlayerContainerView: UIView {
     }
     
     required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+        return nil
     }
     
     override func layoutSubviews() {
@@ -2696,7 +3024,8 @@ private struct SDUIHoldButton<Label: View>: View {
                 // Completed. The success tick lands before the action, so the
                 // confirmation is felt at the moment the hold is earned rather
                 // than after whatever the action opens.
-                UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+                // An authored `action.haptic` replaces the built-in beat (round 4 P2-8).
+                if config.action.haptic == nil { UIImpactFeedbackGenerator(style: .rigid).impactOccurred() }
                 stateBeforeHold = nil
                 perform()
             } onPressingChanged: { isPressing in
@@ -2757,10 +3086,13 @@ private struct SDUIImageAccessibility: ViewModifier {
     }
 }
 
+/// One VoiceOver custom action: its spoken name, and the inner button's action and served `elementId`.
+typealias SDUINestedAccessibilityAction = (label: String, action: SDUIAction, elementId: String?)
+
 /// The buttons inside a button, as its VoiceOver custom actions (none: unchanged).
 private struct SDUINestedAccessibilityActions: ViewModifier {
-    let actions: [(label: String, action: SDUIAction)]
-    let perform: (SDUIAction) -> Void
+    let actions: [SDUINestedAccessibilityAction]
+    let perform: (SDUINestedAccessibilityAction) -> Void
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -2768,7 +3100,7 @@ private struct SDUINestedAccessibilityActions: ViewModifier {
             content
         } else {
             actions.reduce(AnyView(content)) { view, entry in
-                AnyView(view.accessibilityAction(named: Text(verbatim: entry.label)) { perform(entry.action) })
+                AnyView(view.accessibilityAction(named: Text(verbatim: entry.label)) { perform(entry) })
             }
         }
     }
@@ -2781,6 +3113,77 @@ private struct SDUIAccessibilityLabel: ViewModifier {
     func body(content: Content) -> some View {
         if let text {
             content.accessibilityLabel(Text(verbatim: text))
+        } else {
+            content
+        }
+    }
+}
+
+/// `text.fit`: the text laid out and drawn as a print layout draws it (TextKit string drawing, the fitted size,
+/// the measured block placed in its box), so a card printed by an earlier native renderer and this element agree
+/// to the pixel. Only a text with `fit` takes this path.
+@available(iOS 17.0, *)
+struct SDUIPrintText: View {
+    let text: String
+    let font: SDUIFont
+    let fit: SDUITextFit
+    let color: UIColor
+    /// The text's `multilineAlignment`: where a line narrower than the box sits (centred when absent).
+    var alignment: SDUIAlignment?
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    /// Leading and trailing follow the layout direction, as SwiftUI's text alignment does.
+    static func textAlignment(_ alignment: SDUIAlignment?, rightToLeft: Bool) -> NSTextAlignment {
+        switch alignment {
+        case .leading: return rightToLeft ? .right : .left
+        case .trailing: return rightToLeft ? .left : .right
+        default: return .center
+        }
+    }
+
+    var body: some View {
+        // Laid out and drawn in device pixels, as a bitmap print is: the font's optical size is its pixel size.
+        let s = max(displayScale, 1)
+        let pixelFit = SDUITextFit(lines: fit.lines, minSize: fit.minSize * s, width: fit.width * s, height: fit.height * s,
+                                   step: (fit.step ?? 1) * s, vertical: fit.vertical)
+        let pixelFont = font.scaled(s)
+        let factor = pixelFit.factor(for: text, font: pixelFont)
+        let attributes = pixelFit.attributes(font: pixelFont, factor: factor, color: color,
+                                             alignment: Self.textAlignment(alignment, rightToLeft: layoutDirection == .rightToLeft))
+        Canvas { context, size in
+            let string = NSAttributedString(string: text, attributes: attributes)
+            let box = CGSize(width: size.width * s, height: size.height * s)
+            let measured = ceil(string.boundingRect(with: CGSize(width: box.width, height: .greatestFiniteMagnitude),
+                                                    options: [.usesLineFragmentOrigin], context: nil).height)
+            let y: CGFloat
+            switch fit.vertical {
+            case "top": y = 0
+            case "bottom": y = box.height - min(measured, box.height)
+            default: y = (box.height - min(measured, box.height)) / 2
+            }
+            context.scaleBy(x: 1 / s, y: 1 / s)
+            context.withCGContext { cg in
+                UIGraphicsPushContext(cg)
+                string.draw(with: CGRect(x: 0, y: y, width: box.width, height: box.height),
+                            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+                UIGraphicsPopContext()
+            }
+        }
+        .frame(width: fit.width, height: fit.height)
+        .accessibilityElement()
+        .accessibilityLabel(text)
+    }
+}
+
+/// Grows a button's tap area to at least `side` square around its centre. A background never sizes its view,
+/// so the button's frame and the layout around it stay as laid out; the larger clear box only takes taps.
+private struct SDUITouchTarget: ViewModifier {
+    let side: CGFloat?
+
+    func body(content: Content) -> some View {
+        if let side, side > 0 {
+            content.background(Color.clear.frame(minWidth: side, minHeight: side).contentShape(Rectangle()))
         } else {
             content
         }

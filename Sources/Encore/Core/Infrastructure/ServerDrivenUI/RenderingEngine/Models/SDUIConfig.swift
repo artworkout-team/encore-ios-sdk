@@ -18,6 +18,12 @@ enum SDUIPresentationStyle: String, Decodable {
     static var `default`: SDUIPresentationStyle { .sheet }
 }
 
+/// What a full-screen variant's `safeAreaPadding` insets by: the device's real insets, or SwiftUI's default margin.
+enum SDUISafeAreaInsets: String, Decodable {
+    case legacy
+    case device
+}
+
 // MARK: - Offer Link Presentation
 
 /// How the offer-claim destination link is opened when the user taps "Claim".
@@ -131,12 +137,101 @@ struct SDUIConfig: Decodable {
     /// layouts that manage their own insets.
     var respectsSafeArea: Bool?
 
+    /// `device` insets a full-screen variant's `safeAreaPadding` by the real device insets. Absent, `legacy` or an
+    /// unknown value keeps the default margin (a scene variant uses the device's either way), so hand padding holds.
+    var safeAreaInsets: SDUISafeAreaInsets?
+
+    /// A landscape column that floats inside the window, with all four corners rounded. Absent keeps the
+    /// column at its default height, at the bottom for a sheet. Portrait ignores it.
+    var landscapeColumn: SDUILandscapeColumn?
+
     // MARK: - IAP-First Flow
     
     /// If true, trigger IAP immediately before showing any UI.
     /// On success, present the offer sheet with `initialState`.
     /// On cancel, dismiss without showing anything.
     var triggerIAPFirst: Bool?
+
+    /// The fonts this variant hosts (amendment 5), with every id its texts name that cannot draw (`misses`).
+    var assetFonts: SDUIAssetFonts = .empty
+}
+
+extension SDUIConfig {
+    private enum CodingKeys: String, CodingKey {
+        case version, root, presentationStyle, presentationDetents, cornerRadius, showDragIndicator, offerLinkPresentation
+        case preloadOfferLinkOnState, initialState, initialValues, autoSelectFirstOffer, initialSelection, offerDisplayOrder
+        case textMaps, stateDetents, stateActions, respectsSafeArea, safeAreaInsets, landscapeColumn, triggerIAPFirst, fonts
+    }
+
+    /// As the synthesized decoder, then a `persistKey` is checked across each state's whole screen.
+    /// `fonts` decodes leniently, and only a sheet reads it.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(String.self, forKey: .version)
+        initialState = try c.decodeIfPresent(String.self, forKey: .initialState)
+        // `fonts` first: the root decodes inside them, so an `asset:` family resolves to its declared file.
+        let declared = (try? c.decodeIfPresent(SDUIAssetFonts.self, forKey: .fonts)) ?? nil
+        let decoded = try SDUIAssetFontScope.decoding(declared ?? .empty) { try c.decode(SDUIElement.self, forKey: .root) }
+        root = decoded.value.checkedScreenKeys(initialState: initialState ?? "default")
+        assetFonts = decoded.fonts.notingSceneFaceFamilies(in: root)
+        // Into the disk cache as soon as the variant is known; only a scene's load gate publishes a face.
+        if !assetFonts.usable.isEmpty, root.containsScene { SDUIAssetFontLoader.shared.prefetch(assetFonts) }
+        presentationStyle = try c.decodeIfPresent(SDUIPresentationStyle.self, forKey: .presentationStyle)
+        presentationDetents = try c.decodeIfPresent([CGFloat].self, forKey: .presentationDetents)
+        cornerRadius = try c.decodeIfPresent(CGFloat.self, forKey: .cornerRadius)
+        showDragIndicator = try c.decodeIfPresent(Bool.self, forKey: .showDragIndicator)
+        offerLinkPresentation = try c.decodeIfPresent(SDUIOfferLinkPresentation.self, forKey: .offerLinkPresentation)
+        preloadOfferLinkOnState = try c.decodeIfPresent(SDUILenientString.self, forKey: .preloadOfferLinkOnState)
+        initialValues = try c.decodeIfPresent([String: String].self, forKey: .initialValues)
+        autoSelectFirstOffer = try c.decodeIfPresent(Bool.self, forKey: .autoSelectFirstOffer)
+        initialSelection = try c.decodeIfPresent(SDUIInitialSelection.self, forKey: .initialSelection)
+        offerDisplayOrder = try c.decodeIfPresent([Int].self, forKey: .offerDisplayOrder)
+        textMaps = try c.decodeIfPresent([String: [String: String]].self, forKey: .textMaps)
+        stateDetents = try c.decodeIfPresent([String: [CGFloat]].self, forKey: .stateDetents)
+        stateActions = try c.decodeIfPresent([String: SDUIStateActions].self, forKey: .stateActions)
+        respectsSafeArea = try c.decodeIfPresent(Bool.self, forKey: .respectsSafeArea)
+        safeAreaInsets = (try? c.decodeIfPresent(SDUISafeAreaInsets.self, forKey: .safeAreaInsets)) ?? nil
+        landscapeColumn = try c.decodeIfPresent(SDUILandscapeColumn.self, forKey: .landscapeColumn)
+        triggerIAPFirst = try c.decodeIfPresent(Bool.self, forKey: .triggerIAPFirst)
+    }
+
+    /// Whether a full-screen sheet's `safeAreaPadding` insets by the device: a scene always does, others opt in.
+    var insetsFullScreenByDevice: Bool {
+        presentationStyle == .fullScreenCover && respectsSafeArea != false && (root.containsScene || safeAreaInsets == .device)
+    }
+}
+
+// MARK: - Landscape Column
+
+/// How a floating landscape column sits in its window, in window points. Decodes leniently: a malformed field reads
+/// as absent, and a value that is not an object reads as no column, so a typo never drops the whole template.
+struct SDUILandscapeColumn: Decodable, Equatable {
+    /// The space above and below the column, clamped to 0 through a quarter of the window height.
+    var inset: CGFloat?
+    /// The radius of all four corners; 0 when absent, so the root `cornerRadius` does not apply.
+    var cornerRadius: CGFloat?
+    /// The dim over the app around the column, 0 (transparent) through 1; the default dim when absent.
+    var dimOpacity: Double?
+
+    init(inset: CGFloat? = nil, cornerRadius: CGFloat? = nil, dimOpacity: Double? = nil) {
+        self.inset = inset
+        self.cornerRadius = cornerRadius
+        self.dimOpacity = dimOpacity
+    }
+
+    private enum CodingKeys: String, CodingKey { case inset, cornerRadius, dimOpacity }
+
+    init(from decoder: Decoder) throws {
+        let c = try? decoder.container(keyedBy: CodingKeys.self)
+        inset = (try? c?.decodeIfPresent(CGFloat.self, forKey: .inset)) ?? nil
+        cornerRadius = (try? c?.decodeIfPresent(CGFloat.self, forKey: .cornerRadius)) ?? nil
+        dimOpacity = (try? c?.decodeIfPresent(Double.self, forKey: .dimOpacity)) ?? nil
+    }
+
+    /// Nil when no field decoded, so `true`, `{}` or all-malformed fields draw the default column.
+    var resolved: SDUILandscapeColumn? {
+        inset == nil && cornerRadius == nil && dimOpacity == nil ? nil : self
+    }
 }
 
 // MARK: - Lenient String
@@ -199,6 +294,21 @@ enum SDUIInitialSelection: Decodable {
 struct SDUIStateActions: Decodable {
     /// Action to execute when entering this state
     var onEnter: SDUIAction?
+    /// False: no system gesture (swipe down, Android back) leaves the sheet while this state shows. Not a Bool is absent.
+    var dismissible: Bool?
+
+    private enum CodingKeys: String, CodingKey { case onEnter, dismissible }
+
+    init(onEnter: SDUIAction? = nil, dismissible: Bool? = nil) {
+        self.onEnter = onEnter
+        self.dismissible = dismissible
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        onEnter = try c.decodeIfPresent(SDUIAction.self, forKey: .onEnter)
+        dismissible = try? c.decodeIfPresent(Bool.self, forKey: .dismissible)
+    }
 }
 
 // MARK: - Action Lookup
@@ -208,6 +318,17 @@ extension SDUIConfig {
     func containsAction(_ type: SDUIActionType) -> Bool {
         root.containsAction(type)
             || (stateActions?.values.contains { $0.onEnter?.type == type } ?? false)
+    }
+
+    /// Some element's `after` claims the offer; the runtime runs that only on an `external` variant.
+    var containsTimedClaim: Bool { root.containsTimedClaim }
+
+    /// The variant has a claim, and every one (a button's, an `after`'s, a state's `onEnter`) says where it goes when it can't run.
+    var everyClaimRoutesFailure: Bool {
+        var claims: [SDUIAction] = []
+        root.collectClaims(into: &claims)
+        claims += (stateActions ?? [:]).values.compactMap(\.onEnter).filter { $0.type == .claimOffer }
+        return !claims.isEmpty && claims.allSatisfy { $0.onFailureState != nil }
     }
 
     /// A sheet's `trigger` or `dismissTrigger` is a dead button, so the variant validator fails it.
@@ -229,6 +350,20 @@ extension SDUIElement {
     func containsAction(_ type: SDUIActionType) -> Bool {
         if ownAction?.type == type { return true }
         return children.contains { $0.containsAction(type) }
+    }
+
+    /// Whether a `scene` element is anywhere in this tree, every branch included.
+    var containsScene: Bool {
+        if case .scene = self { return true }
+        return children.contains { $0.containsScene }
+    }
+
+    /// Every key a button selects an offer into (`selectOffer` / `setOfferIndex` and their `targetKey`).
+    func collectSelectionKeys(into keys: inout Set<String>) {
+        if let action = ownAction, action.type == .selectOffer || action.type == .setOfferIndex {
+            keys.insert(action.targetKey ?? "selectedOfferId")
+        }
+        for child in children { child.collectSelectionKeys(into: &keys) }
     }
 
     /// Records the enclosing `stateEquals` state of every button firing `type`.
@@ -254,6 +389,17 @@ extension SDUIElement {
         }
     }
 
+    /// This element or one inside it claims the offer from its `after` timer.
+    var containsTimedClaim: Bool {
+        style?.after?.action.type == .claimOffer || children.contains { $0.containsTimedClaim }
+    }
+
+    /// Every claim this element or one inside it fires, from a tap or its `after`.
+    func collectClaims(into claims: inout [SDUIAction]) {
+        claims += [ownAction, style?.after?.action].compactMap { $0 }.filter { $0.type == .claimOffer }
+        for child in children { child.collectClaims(into: &claims) }
+    }
+
     /// Every element rendered inside this one, including a style's overlay and
     /// background, which can hold buttons too.
     var children: [SDUIElement] {
@@ -273,31 +419,42 @@ extension SDUIElement {
         if let style {
             result += [style.overlay, style.backgroundElement].compactMap { $0 }
         }
-        return result
+        // A `rotation3D.back` is drawn too, from the base style or any state (§21.11, N-i5).
+        return result + rotation3DBacks
     }
 
-    /// The element's own style, for the case that carries one.
+    /// The `rotation3D.back` elements of this element's style, the base one and each state's, in key order.
+    var rotation3DBacks: [SDUIElement] {
+        guard let style else { return [] }
+        return [style.rotation3D?.back].compactMap { $0 }
+            + (style.stateStyles ?? [:]).sorted { $0.key < $1.key }.compactMap { $0.value.rotation3D?.back }
+    }
+
+    /// The element's own style, for the case that carries one. A frame binding every payload overflowed a Debug
+    /// decode's stack, so each kind reads through its own small closure.
     var style: SDUIStyle? {
+        func read<T: SDUIStyleHolder>(_ extract: (SDUIElement) -> T?) -> SDUIStyle? { extract(self)?.style }
         switch self {
-        case .text(let e): return e.style
-        case .systemImage(let e): return e.style
-        case .asyncImage(let e): return e.style
-        case .asyncVideo(let e): return e.style
-        case .appIcon(let e): return e.style
-        case .button(let e): return e.style
-        case .vStack(let e), .hStack(let e), .zStack(let e): return e.style
-        case .spacer(let e): return e.style
-        case .shape(let e): return e.style
-        case .gradient(let e): return e.style
-        case .scrollView(let e): return e.style
-        case .forEach(let e): return e.style
-        case .group(let e): return e.style
-        case .textField(let e): return e.style
-        case .toggle(let e): return e.style
-        case .slideButton(let e): return e.style
-        case .confetti(let e): return e.style
-        case .progress(let e): return e.style
-        case .marquee(let e): return e.style
+        case .text: return read { if case .text(let e) = $0 { e } else { nil } }
+        case .systemImage: return read { if case .systemImage(let e) = $0 { e } else { nil } }
+        case .asyncImage: return read { if case .asyncImage(let e) = $0 { e } else { nil } }
+        case .asyncVideo: return read { if case .asyncVideo(let e) = $0 { e } else { nil } }
+        case .appIcon: return read { if case .appIcon(let e) = $0 { e } else { nil } }
+        case .button: return read { if case .button(let e) = $0 { e } else { nil } }
+        case .vStack, .hStack, .zStack: return read { if case .vStack(let e) = $0 { e } else if case .hStack(let e) = $0 { e } else if case .zStack(let e) = $0 { e } else { nil } }
+        case .spacer: return read { if case .spacer(let e) = $0 { e } else { nil } }
+        case .shape: return read { if case .shape(let e) = $0 { e } else { nil } }
+        case .gradient: return read { if case .gradient(let e) = $0 { e } else { nil } }
+        case .scrollView: return read { if case .scrollView(let e) = $0 { e } else { nil } }
+        case .forEach: return read { if case .forEach(let e) = $0 { e } else { nil } }
+        case .group: return read { if case .group(let e) = $0 { e } else { nil } }
+        case .textField: return read { if case .textField(let e) = $0 { e } else { nil } }
+        case .toggle: return read { if case .toggle(let e) = $0 { e } else { nil } }
+        case .slideButton: return read { if case .slideButton(let e) = $0 { e } else { nil } }
+        case .confetti: return read { if case .confetti(let e) = $0 { e } else { nil } }
+        case .progress: return read { if case .progress(let e) = $0 { e } else { nil } }
+        case .marquee: return read { if case .marquee(let e) = $0 { e } else { nil } }
+        case .scene: return read { if case .scene(let e) = $0 { e } else { nil } }
         case .conditional, .compactPageIndicator, .empty: return nil
         }
     }

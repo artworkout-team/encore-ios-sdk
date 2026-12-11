@@ -1,28 +1,16 @@
 // Sources/Encore/Core/Infrastructure/Experiments/ExperimentManager.swift
 //
-// Manages A/B experiment cohort assignment for NCL.
-// Cross-cutting measurement infrastructure (like Analytics/Outbox).
-//
-// Reads appAccountId from UserManager (resolved at configure time by ServiceContainer).
-// Cohort is deterministic: SHA256(appAccountId + version) % 100.
-// UserDefaults cache avoids re-hashing on every call.
-// Clearing the cache (reinstall) recomputes to the same value.
+// NCL cohort assignment: SHA256("<personKey>:<version>") % 100, cached per install in UserDefaults.
+// personKey is the app account id, or the SDK user id when transaction linking is off.
 
 import Foundation
 import CryptoKit
 
 // MARK: - Experiment Manager
 
-/// Manages NCL (Net Conversion Lift) experiment cohort assignment.
-///
-/// **Reads `appAccountId` from `UserManager`** — the persistent person-level identifier
-/// (Apple's appTransactionID on iOS). ServiceContainer resolves it at configure time.
-///
-/// **Deterministic Cohorts:** Cohort is derived from `appAccountId` and `assignmentVersion`.
-/// Same person always gets the same cohort on any device.
-/// Bumping `assignmentVersion` server-side re-buckets all users (clean epoch).
-///
-/// **No reset():** Cohort is a pure function of immutable inputs — nothing to reset.
+/// NCL (Net Conversion Lift) cohort assignment: a pure function of `personKey` and
+/// `assignmentVersion`, so nothing to reset; bumping the version server-side re-buckets everyone.
+/// Keyed on the app account id the cohort holds across devices; on the user id it is per install.
 internal final class ExperimentManager {
     
     // MARK: - Dependencies
@@ -37,15 +25,10 @@ internal final class ExperimentManager {
     
     // MARK: - Cohort Assignment
     
-    /// Gets the current cohort for the NCL experiment.
-    ///
-    /// **Behavior:**
-    /// 1. If `appAccountId` unavailable (iOS <16 or unverified) → `.notEnrolled`
-    /// 2. If experiment is disabled or config unavailable → `.notEnrolled`
-    /// 3. If cached cohort exists for current version → returns cached
-    /// 4. Otherwise → deterministic assignment via SHA256 hash
+    /// `.notEnrolled` when `personKey` is nil (linking on, id unresolved), the experiment is off
+    /// or config is missing; else the cached cohort for this version, or a fresh assignment.
     func getCohort() -> Cohort {
-        guard userManager?.appAccountId != nil else {
+        guard userManager?.personKey != nil else {
             return .notEnrolled
         }
         
@@ -74,10 +57,10 @@ internal final class ExperimentManager {
     
     // MARK: - Hash (internal for testability)
     
-    /// Deterministic cohort assignment: SHA256(appAccountId:version) % 100.
-    /// CryptoKit SHA256 output is uniformly distributed — mod 100 has negligible bias.
-    func assignCohort(appAccountId: String, rolloutPct: Int, version: Int) -> Cohort {
-        let input = "\(appAccountId):\(version)"
+    /// Deterministic cohort assignment: SHA256(personKey:version) % 100.
+    /// CryptoKit SHA256 output is uniformly distributed; mod 100 has negligible bias.
+    func assignCohort(personKey: String, rolloutPct: Int, version: Int) -> Cohort {
+        let input = "\(personKey):\(version)"
         let digest = SHA256.hash(data: Data(input.utf8))
         
         let hashBytes = Array(digest.prefix(8))
@@ -87,9 +70,9 @@ internal final class ExperimentManager {
         return bucket < rolloutPct ? .treatment : .control
     }
     
-    /// Convenience that reads appAccountId from UserManager.
+    /// Convenience that reads `personKey` from UserManager.
     private func assignCohort(rolloutPct: Int, version: Int) -> Cohort {
-        guard let appAccountId = userManager?.appAccountId else { return .control }
-        return assignCohort(appAccountId: appAccountId, rolloutPct: rolloutPct, version: version)
+        guard let personKey = userManager?.personKey else { return .control }
+        return assignCohort(personKey: personKey, rolloutPct: rolloutPct, version: version)
     }
 }

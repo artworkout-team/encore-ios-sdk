@@ -55,6 +55,9 @@ struct OfferSheetContainer: View {
     let offerContext: OfferContext
     /// The layout and variant resolved with the presentation style, for the whole presentation.
     var layout: PresentationLayout? = nil
+
+    /// True in our own overlay window; false in a publisher's host controller, which dims only itself.
+    var hasOverlayWindow: Bool = true
     let initialStateOverride: String?
     /// True when the IAP-first flow completed a real purchase before this
     /// sheet appeared — staged as the `.purchased` result floor.
@@ -89,10 +92,11 @@ struct OfferSheetContainer: View {
     @ViewBuilder
     private var presentationRoot: some View {
         if presentationHost.rendersContentDirectly {
-            if let presentationState {
-                presentationContent(for: presentationState)
-            } else {
-                Color.clear
+            ZStack {
+                columnDim
+                if let presentationState {
+                    presentationContent(for: presentationState)
+                }
             }
         } else {
             sheetContainer
@@ -100,10 +104,20 @@ struct OfferSheetContainer: View {
     }
 
     private var sheetContainer: some View {
-        Color.clear
+        columnDim
             .sheet(item: $presentationState) { state in
                 presentationContent(for: state)
             }
+    }
+
+    /// The dim beside a landscape column; clear everywhere else.
+    private var columnDim: some View {
+        LandscapeColumnDim(
+            isFullScreen: presentationHost.contentPresentationStyle == .fullScreenCover,
+            isPresented: presentationState != nil,
+            floating: layout?.config?.landscapeColumn?.resolved,
+            hasOverlayWindow: hasOverlayWindow
+        )
     }
     
     // MARK: - Presentation Content
@@ -133,6 +147,7 @@ struct OfferSheetContainer: View {
                         onDismissRequest()
                     }
                 },
+                hasOverlayWindow: hasOverlayWindow,
                 onCompletion: { result in
                     handleOfferSheetCompletion(result)
                 }

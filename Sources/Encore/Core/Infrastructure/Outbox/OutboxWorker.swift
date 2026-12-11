@@ -77,6 +77,9 @@ internal final class OutboxWorker: @unchecked Sendable {
         Logger.debug("OutboxWorker: Stopped")
     }
     
+    /// Whether the processing loop is running.
+    var isProcessing: Bool { shouldContinueProcessing }
+
     /// Trigger immediate processing (e.g., when network becomes available).
     func processNow() {
         start() // Idempotent - just ensures we're running

@@ -9,7 +9,7 @@ import Foundation
 internal enum LanguageTag {
     /// RFC 5646 langtag (no grandfathered or bare private-use tags), case-insensitive.
     /// `\z`, not `$`: ICU's `$` also matches before a trailing newline.
-    private static let pattern = try! NSRegularExpression(
+    private static let pattern = try? NSRegularExpression(
         pattern: "^[a-z]{2,3}(-[a-z]{4})?(-([a-z]{2}|[0-9]{3}))?(-([a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*(-[0-9a-wyz](-[a-z0-9]{2,8})+)*(-x(-[a-z0-9]{1,8})+)?\\z",
         options: .caseInsensitive
     )
@@ -20,7 +20,7 @@ internal enum LanguageTag {
 
     /// The tag in BCP 47 case ("PT-br" → "pt-BR", "iw" → "he"), or nil when it is not well-formed.
     static func normalized(_ tag: String) -> String? {
-        guard pattern.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) != nil else { return nil }
+        guard let pattern, pattern.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) != nil else { return nil }
         var pastSingleton = false
         return tag.split(separator: "-").enumerated().map { index, subtag -> String in
             if subtag.count == 1 { pastSingleton = true }

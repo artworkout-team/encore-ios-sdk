@@ -49,7 +49,7 @@ extension Notification.Name {
     /// triggers re-run their gate, keeping their variants.
     static let encoreOfferTargetingDidChange = Notification.Name("EncoreOfferTargetingDidChange")
     /// Posted on the main actor when an offer set a mounted trigger may hold changed (a trigger's
-    /// sheet evicted it, a fresh search replaced it, a campaign was self-reported): every
+    /// sheet evicted it, a fresh search replaced it, a claim was refused as completed): every
     /// mounted trigger runs its gate again.
     static let encoreTriggerHeldOffersChanged = Notification.Name("EncoreTriggerHeldOffersChanged")
     /// Posted on the main actor when an Encore sheet in its own window starts or stops showing (a

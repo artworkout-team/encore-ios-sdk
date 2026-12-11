@@ -47,13 +47,8 @@ internal struct EntitlementsRepository {
     
     // MARK: - Remote Access (Async, Network)
     
-    /// Get entitlements from remote server.
-    ///
-    /// Asynchronous - hits network.
-    ///
-    /// - **Invariant:** Automatically updates local cache (Write-Through) to ensure
-    ///   subsequent `getLocal()` calls return fresh data. This is not configurable;
-    ///   the Repository guarantees cache coherence.
+    /// Get entitlements from remote server. Does not save: the manager saves only
+    /// after it checks the response is still the current user's.
     func getRemote(userId: String) async throws -> Entitlements {
         Logger.debug(.entitlements, "Fetching entitlements from remote for user: \(userId)")
         
@@ -68,19 +63,11 @@ internal struct EntitlementsRepository {
             throw EncoreError.protocol(.api(status: 400, code: "fetch_failed", message: "Failed to fetch entitlements"))
         }
         
-        let entitlements = Entitlements(from: response)
-        saveLocal(entitlements)
-        
         Logger.debug(.entitlements, "Successfully fetched entitlements from remote")
-        return entitlements
+        return Entitlements(from: response)
     }
     
-    /// Revoke all entitlements via remote server.
-    ///
-    /// Asynchronous - hits network.
-    ///
-    /// - **Invariant:** Automatically updates local cache (Write-Through) with the
-    ///   revoked state to ensure subsequent `getLocal()` calls reflect the revocation.
+    /// Revoke all entitlements via remote server. Does not save, as `getRemote`.
     func revokeRemote(userId: String) async throws -> Entitlements {
         let request = DTO.Entitlements.RevokeRequest(userId: userId)
         
@@ -97,11 +84,8 @@ internal struct EntitlementsRepository {
             throw EncoreError.protocol(.api(status: 400, code: "revoke_failed", message: "Failed to revoke entitlements"))
         }
         
-        let entitlements = Entitlements(from: response)
-        saveLocal(entitlements)
-        
         Logger.debug(.entitlements, "Successfully revoked entitlements via remote")
-        return entitlements
+        return Entitlements(from: response)
     }
     
     // MARK: - Smart Refresh Tracking (Local)

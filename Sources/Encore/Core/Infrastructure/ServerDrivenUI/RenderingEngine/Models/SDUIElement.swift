@@ -52,8 +52,14 @@ struct SDUIText: Decodable {
     var style: SDUIStyle?
     /// Ticking time text (trigger mounts). When set, `text` is ignored.
     var countdown: SDUICountdown?
+    /// Rolls the first number in the resolved text up from `from` (Phase 0). Reduce Motion shows the final text.
+    @SDUIOptionalBox var countUp: SDUICountUp? = nil
     /// Shrinks to fit one line, down to this factor, before truncating.
     var minimumScaleFactor: CGFloat?
+    /// Fits the text the way a print layout does: the largest size from `font.size` down to `minSize`, in `step`
+    /// points, at which it wraps into at most `lines` lines inside `width` x `height`. Nil (every shipped variant)
+    /// keeps SwiftUI's own shrinking.
+    @SDUIOptionalBox var fit: SDUITextFit? = nil
     /// Trigger trees: texts sharing this key shrink by one factor and keep their relative sizes.
     var scaleGroup: String?
 
@@ -84,6 +90,8 @@ struct SDUIText: Decodable {
     /// and renders `text`, so anything else there prints under every offer on every
     /// older install.
     var propertyKey: String?
+    /// Amendment 5: capitals after every substitution, by root rules. Sheet only; any other value draws as written.
+    @SDUIOptionalBox var textCase: SDUITextCase? = nil
 
     init(text: String = "", font: SDUIFont? = nil, color: SDUIColor? = nil, alignment: SDUIAlignment? = nil, lineSpacing: CGFloat? = nil, lineHeight: CGFloat? = nil, lineLimit: Int? = nil, multilineAlignment: SDUIAlignment? = nil, style: SDUIStyle? = nil, textBinding: SDUITextBinding? = nil, segments: [SDUITextSegment]? = nil, textMapKey: String? = nil, textMapValueKey: String? = nil, valueKey: String? = nil, propertyKey: String? = nil) {
         self.text = text
@@ -102,6 +110,33 @@ struct SDUIText: Decodable {
         self.valueKey = valueKey
         self.propertyKey = propertyKey
     }
+}
+
+/// A text's served casing. Root (language-neutral) rules, never the device locale: an English fallback inside a
+/// Turkish response must not read "GİFT". Known limit: Turkish and Azerbaijani dotted capitals (HQ-0969).
+enum SDUITextCase: Equatable {
+    case uppercase
+    /// Any other value, or any value in a trigger mount: the text as written. Never a decode failure.
+    case asWritten
+
+    func apply(_ text: String) -> String {
+        switch self {
+        case .uppercase: return text.uppercased()
+        case .asWritten: return text
+        }
+    }
+}
+
+extension SDUITextCase: Decodable {
+    init(from decoder: Decoder) throws {
+        let value = try? decoder.singleValueContainer().decode(String.self)
+        self = !decoder.isTriggerMount && value == "uppercase" ? .uppercase : .asWritten
+    }
+}
+
+extension SDUIText {
+    /// `text` in this element's served casing.
+    func cased(_ text: String) -> String { textCase?.apply(text) ?? text }
 }
 
 /// A segment of styled text for concatenation
@@ -145,6 +180,48 @@ enum SDUITextBinding: String, Decodable {
 
 // MARK: - Image Elements
 
+/// A print-style text fit (`SDUIText.fit`), measured with TextKit as a printed layout is, not SwiftUI's shrink.
+struct SDUITextFit: Decodable, Equatable {
+    let lines: Int
+    let minSize: CGFloat
+    let width: CGFloat
+    let height: CGFloat
+    var step: CGFloat?
+    /// `center` (default) centres the measured block in the box; `top` and `bottom` set it at that edge.
+    var vertical: String?
+
+    /// The text's attributes at `factor`: the font scaled, its tracking as kern, word-wrapped lines aligned as given
+    /// (a line narrower than the box sits at that edge; centred by default).
+    func attributes(font: SDUIFont, factor: CGFloat, color: UIColor, alignment: NSTextAlignment = .center) -> [NSAttributedString.Key: Any] {
+        let para = NSMutableParagraphStyle()
+        para.alignment = alignment
+        para.lineBreakMode = lines > 1 ? .byWordWrapping : .byTruncatingTail
+        var a: [NSAttributedString.Key: Any] = [.font: font.uiFont(scale: factor), .foregroundColor: color, .paragraphStyle: para]
+        if let tracking = font.tracking { a[.kern] = tracking * factor }
+        return a
+    }
+
+    /// The factor on `font` that fits `text`, 1 when it fits at its own size.
+    func factor(for text: String, font: SDUIFont) -> CGFloat {
+        // Served values bound the loop, so a huge size or a tiny step can't stall the main thread: at most 200 measures.
+        guard font.size.isFinite, font.size > 0, minSize.isFinite, width.isFinite, height.isFinite else { return 1 }
+        let floor = max(minSize, 0)
+        let step = max(step ?? 1, 0.05, (font.size - floor) / 200)
+        var size = font.size
+        while size > floor {
+            let factor = size / font.size
+            let ui = font.uiFont(scale: factor)
+            var attributes: [NSAttributedString.Key: Any] = [.font: ui]
+            if let tracking = font.tracking { attributes[.kern] = tracking * factor }
+            let bounds = (text as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                                                         options: [.usesLineFragmentOrigin], attributes: attributes, context: nil)
+            if bounds.height <= ui.lineHeight * CGFloat(lines) + 1, bounds.height <= height + 1 { return factor }
+            size -= step
+        }
+        return floor / font.size
+    }
+}
+
 struct SDUISystemImage: Decodable {
     let systemName: String
     var font: SDUIFont?
@@ -163,6 +240,25 @@ struct SDUIAsyncImage: Decodable {
     var style: SDUIStyle?
     /// Shown while loading, when `url` resolves empty, and on a load error.
     var fallback: SDUIElement?
+    /// Set, the image stretches to its frame between these insets (points of the image's own size)
+    /// instead of keeping its aspect ratio. Written by the trigger host for a shape image.
+    var capInsets: SDUIHostCapInsets?
+    /// Sheet only, written by the skin: the picture fits in this box centred over the fallback, which keeps the layout.
+    var floatFrame: SDUIFloatFrame?
+}
+
+struct SDUIFloatFrame: Decodable, Equatable {
+    let width: CGFloat
+    let height: CGFloat
+}
+
+/// Cap insets read only in a trigger mount, where the host writes them; a sheet ignores them.
+struct SDUIHostCapInsets: Decodable {
+    let edgeInsets: EdgeInsets?
+
+    init(from decoder: Decoder) throws {
+        edgeInsets = decoder.isTriggerMount ? try SDUIPadding(from: decoder).edgeInsets : nil
+    }
 }
 
 /// Renders the host app's bundle icon in place. No network, no async — the
@@ -201,13 +297,29 @@ enum SDUIContentMode: String, Decodable {
     }
 }
 
+// MARK: - Element Identity
+
+/// The served `elementId` (`e<n>`), echoed on taps so session replay can name the node.
+/// Tolerant: anything but `e<n>` reads as absent rather than failing the template or the event.
+struct SDUIElementID: Decodable, Equatable {
+    let value: String?
+
+    init(_ value: String?) { self.value = value }
+
+    init(from decoder: Decoder) throws {
+        let raw = try? decoder.singleValueContainer().decode(String.self)
+        value = raw.flatMap { $0.range(of: "^e(0|[1-9][0-9]*)$", options: .regularExpression) == nil ? nil : $0 }
+    }
+}
+
 // MARK: - Layout Elements
 
 struct SDUIButton: Decodable {
-    let content: SDUIElement
+    var content: SDUIElement
     let action: SDUIAction
     var style: SDUIStyle?
     var disabled: Bool?
+    var elementId: SDUIElementID?
     /// Spoken label and hint; a trigger tree sets them from `${...}` copy.
     var accessibilityLabel: String?
     var accessibilityHint: String?
@@ -233,6 +345,9 @@ struct SDUIButton: Decodable {
     /// `conditional` on `stateEquals`, cancels the gesture mid-press, so the
     /// hold never completes and each attempt only flickers the state.
     var onHoldState: String?
+    /// Set by the sheet skin on an icon button whose icon became an image: the tap area grows to at least this
+    /// square around the button's centre, and its layout does not. A served variant never carries it; a trigger ignores it.
+    var touchTarget: CGFloat?
 
     /// Whether this button is held rather than tapped.
     var isHoldButton: Bool { resolvedHoldDuration != nil }
@@ -249,7 +364,7 @@ struct SDUIButton: Decodable {
 }
 
 struct SDUIStack: Decodable {
-    let children: [SDUIElement]
+    var children: [SDUIElement]
     var spacing: CGFloat?
     var alignment: SDUIAlignment?
     var style: SDUIStyle?
@@ -259,6 +374,21 @@ struct SDUIStack: Decodable {
     /// on-screen visibility rather than parent mount. Needed for correct
     /// impression tracking on long scrolling lists. Default false.
     var lazy: Bool?
+    /// A layer the sheet skin added (a backgroundImage); a picture in it over the pixel cap is dropped.
+    var skinLayer: Bool?
+    /// The authored `elementId` as served, kept raw for a scene's `handOff` target (§10), apart from the replay id.
+    var elementId: SDUIAuthoredID?
+}
+
+/// An authored `elementId` string, raw. Anything but a string reads as absent, so it never fails the element.
+struct SDUIAuthoredID: Decodable, Equatable {
+    let value: String?
+
+    init(_ value: String?) { self.value = value }
+
+    init(from decoder: Decoder) throws {
+        value = try? decoder.singleValueContainer().decode(String.self)
+    }
 }
 
 struct SDUISpacer: Decodable {
@@ -267,7 +397,7 @@ struct SDUISpacer: Decodable {
 }
 
 struct SDUIGroup: Decodable {
-    let content: SDUIElement
+    var content: SDUIElement
     var style: SDUIStyle?
 }
 
@@ -286,7 +416,7 @@ struct SDUIToggle: Decodable {
     /// Key in SDUIContext.values to bind ("true"/"false")
     let valueKey: String
     /// Label element rendered beside the checkbox
-    let label: SDUIElement
+    var label: SDUIElement
     var style: SDUIStyle?
 }
 
@@ -306,6 +436,7 @@ struct SDUISlideButton: Decodable {
     /// When set, slide is disabled until context.values[key] is non-empty
     var requiredValueKey: String?
     var style: SDUIStyle?
+    var elementId: SDUIElementID?
 }
 
 /// Optional styling for the compact page indicator. All fields are optional;
@@ -479,7 +610,7 @@ struct SDUIConfetti: Decodable {
 // MARK: - Scroll Elements
 
 struct SDUIScrollView: Decodable {
-    let content: SDUIElement
+    var content: SDUIElement
     var axis: SDUIScrollAxis?
     var showsIndicators: Bool?
     var style: SDUIStyle?
@@ -495,9 +626,10 @@ struct SDUIScrollView: Decodable {
     /// fixed-width card is centered on every screen width. Horizontal +
     /// `scrollTargetBehavior` + an offers `forEach` only; ignored otherwise.
     var scrollAlignment: SDUIScrollAlignment?
+    var elementId: SDUIElementID?
 
     private enum CodingKeys: String, CodingKey {
-        case content, axis, showsIndicators, style, contentMargins, scrollTargetBehavior, scrollAlignment
+        case content, axis, showsIndicators, style, contentMargins, scrollTargetBehavior, scrollAlignment, elementId
     }
 
     init(from decoder: Decoder) throws {
@@ -511,6 +643,7 @@ struct SDUIScrollView: Decodable {
         // Tolerant: a value this SDK does not know (a future alignment, or a
         // non-string) reads as "unset" rather than failing the whole template.
         scrollAlignment = (try? container.decodeIfPresent(SDUIScrollAlignment.self, forKey: .scrollAlignment)) ?? nil
+        elementId = (try? container.decodeIfPresent(SDUIElementID.self, forKey: .elementId)) ?? nil
     }
 }
 
@@ -687,6 +820,8 @@ enum SDUIImpressionSource: String {
     case row
     /// The primary creative, the fallback for an offer drawn outside a row.
     case creative
+    /// A scene's card face (reported with `surface: "scene"`).
+    case scene
 }
 
 /// Which probe an offer `forEach` carries.
@@ -721,7 +856,7 @@ enum SDUIDataSource: String, Decodable {
 
 struct SDUIConditional: Decodable {
     let condition: SDUICondition
-    let ifTrue: SDUIElement
+    var ifTrue: SDUIElement
     var ifFalse: SDUIElement?
 }
 
@@ -952,6 +1087,8 @@ indirect enum SDUIElement {
     case confetti(SDUIConfetti)
     case progress(SDUIProgress)
     case marquee(SDUIMarquee)
+    /// A server-driven 3D scene (scene-v1) with its 2D `fallback`.
+    case scene(SDUIScene)
     case empty
     
     // Convenience initializers
@@ -974,6 +1111,7 @@ extension SDUIElement: Decodable {
         case forEach, conditional, group, textField, toggle, slideButton
         case compactPageIndicator, confetti, empty
         case progress, marquee
+        case scene
     }
     
     init(from decoder: Decoder) throws {
@@ -1012,7 +1150,7 @@ extension SDUIElement: Decodable {
         } else if container.contains(.forEach) {
             self = .forEach(try container.decode(SDUIForEach.self, forKey: .forEach))
         } else if container.contains(.conditional) {
-            self = .conditional(try container.decode(SDUIConditional.self, forKey: .conditional))
+            self = .conditional(try container.decode(SDUIConditional.self, forKey: .conditional).checkedPersistKeys())
         } else if container.contains(.group) {
             self = .group(try container.decode(SDUIGroup.self, forKey: .group))
         } else if container.contains(.textField) {
@@ -1039,6 +1177,8 @@ extension SDUIElement: Decodable {
             self = .progress(try container.decode(SDUIProgress.self, forKey: .progress))
         } else if container.contains(.marquee) {
             self = .marquee(try container.decode(SDUIMarquee.self, forKey: .marquee))
+        } else if container.contains(.scene) {
+            self = .scene(try container.decode(SDUIScene.self, forKey: .scene))
         } else {
             throw DecodingError.dataCorrupted(
                 DecodingError.Context(
@@ -1046,6 +1186,32 @@ extension SDUIElement: Decodable {
                     debugDescription: "Unknown SDUIElement type. Available keys: \(container.allKeys.map { $0.stringValue })"
                 )
             )
+        }
+        // Any sheet element may carry a Lottie `animation`; the element stays its fallback (sdui-sheet-motion.md).
+        // A trigger plays one on an asyncImage only, without offer pictures or a completion (vocabulary §3.9).
+        if let kind = CodingKeys(stringValue: kindName),
+           let props = try? container.nestedContainer(keyedBy: SDUIElementAnimationKey.self, forKey: kind) {
+            if !decoder.isTriggerMount, let animation = try props.decodeIfPresent(SDUIElementAnimation.self, forKey: .animation) {
+                self = withAnimation(animation)
+            } else if decoder.isTriggerMount, let animation = props.decodeTriggerAnimation(element: kindName) {
+                self = withAnimation(animation)
+            }
+        }
+        // `after` and `persistKey` sit beside the element's own properties too (sheet motion, layer 3).
+        // A scene's `persistKey` is its own (the live host it keeps), so a scene takes none of these.
+        if !decoder.isTriggerMount, kindName != "scene", let kind = CodingKeys(stringValue: kindName),
+           let props = try? container.nestedContainer(keyedBy: SDUIFlowElementKey.self, forKey: kind) {
+            self = withFlowKeys(props)
+        }
+    }
+}
+
+extension SDUIElement {
+    /// A stack's authored `elementId`, for a scene's `handOff` target (§10).
+    var handOffTargetId: String? {
+        switch self {
+        case .vStack(let s), .hStack(let s), .zStack(let s): s.elementId?.value
+        default: nil
         }
     }
 }

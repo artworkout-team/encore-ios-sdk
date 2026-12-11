@@ -133,14 +133,21 @@ internal struct RemoteConfigurationRepository: Sendable {
         demoVariant: String? = nil
     ) async throws -> RemoteConfigurationBundle {
         var query: [String: String?] = ["userId": userId, "sdkVersion": sdkVersion]
+        // The scene vocabulary this SDK plays; the server swaps a higher-level `scene` for its fallback.
+        query["sceneLevel"] = String(SceneParser.engineLevel)
+        // And the named capabilities it draws (amendment 4): the server serves a scene only if it has all it requires.
+        query["sceneCaps"] = SceneParser.capabilities.joined(separator: ",")
         if let language, !language.isEmpty {
             query["language"] = language
         }
         if useCase.needsConfigQueryParameter {
             query["useCase"] = useCase.rawValue
         }
-        if let demoVariant {
-            query["demoVariant"] = demoVariant
+        // A use case's requested variant (`Encore.setDemoVariant`) wins over the
+        // demo app's global one (EncoreDemoVariant); absent otherwise.
+        let requestedDemoVariant = demoVariant ?? EncoreDemoVariant.name
+        if let requestedDemoVariant {
+            query["demoVariant"] = requestedDemoVariant
         }
         let dto: DTO.RemoteConfig.ConfigResponseEnvelope = try await client.request(
             path: "config",
@@ -152,7 +159,7 @@ internal struct RemoteConfigurationRepository: Sendable {
         )
         // Persisting a demo response would let rung 2 keep serving the
         // requested variant after the request is cleared.
-        if demoVariant == nil {
+        if requestedDemoVariant == nil {
             persistResolvedTemplates(bundle, dto: dto, userId: userId, language: language)
         }
         return bundle
@@ -219,7 +226,8 @@ internal struct RemoteConfigurationRepository: Sendable {
             userId: userId,
             language: language,
             deviceLocale: deviceLocale,
-            locale: locale
+            locale: locale,
+            sceneFallback: ui.fallback
         ))
     }
 

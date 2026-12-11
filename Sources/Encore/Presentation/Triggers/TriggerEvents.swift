@@ -13,7 +13,7 @@ internal struct TriggerEventContext: Sendable, Equatable {
     let placementId: String?
     let variantId: String?
     let experimentId: String?
-    let fields: TriggerEventFields
+    var fields: TriggerEventFields
     /// Goes to the envelope's `locale`, not the event properties.
     let servedLocale: String?
     /// The trigger whose spot this one is drawn in (a claim reminder inside GiftsButton); absent otherwise.
@@ -22,6 +22,8 @@ internal struct TriggerEventContext: Sendable, Equatable {
     var step: String? = nil
     /// `ui.stepExperimentId`: the experiment that decided the step.
     var stepExperimentId: String? = nil
+    /// The app's GiftsButton host status (`locked`, `ready`, `done`), only when it set one. Never the progress.
+    var hostStatus: String? = nil
 
     /// The host trigger for `trigger` mounted with `settings`: the slot it runs in, unless that slot is its own.
     static func hostTrigger(of trigger: String, settings: TriggerMountSettings) -> String? {
@@ -91,7 +93,8 @@ private struct TriggerEventBody: Encodable {
 
     private enum CodingKeys: String, CodingKey {
         case trigger, placementId, variantId, experimentId, useCase, transactionId, campaignId, layout, target, presentationId, reason
-        case hostTrigger, step, stepExperimentId, textSlots
+        case hostTrigger, step, stepExperimentId, textSlots, hostStatus, presentation, presentationLimit
+        case dayIndex, slotPhase, triggerSessionId, appearanceSeq
     }
 
     func encode(to encoder: Encoder) throws {
@@ -110,12 +113,19 @@ private struct TriggerEventBody: Encodable {
         try container.encodeIfPresent(context.hostTrigger, forKey: .hostTrigger)
         try container.encodeIfPresent(context.step, forKey: .step)
         try container.encodeIfPresent(context.stepExperimentId, forKey: .stepExperimentId)
+        try container.encodeIfPresent(context.hostStatus, forKey: .hostStatus)
+        try container.encodeIfPresent(context.fields.presentation, forKey: .presentation)
+        try container.encodeIfPresent(context.fields.presentationLimit, forKey: .presentationLimit)
+        try container.encodeIfPresent(context.fields.dayIndex, forKey: .dayIndex)
+        try container.encodeIfPresent(context.fields.slotPhase, forKey: .slotPhase)
+        try container.encodeIfPresent(context.fields.triggerSessionId, forKey: .triggerSessionId)
+        try container.encodeIfPresent(context.fields.appearanceSeq, forKey: .appearanceSeq)
         // What was drawn: never on eligible_not_shown (a reason), never empty.
         if reason == nil, let slots = context.fields.textSlots, !slots.isEmpty { try container.encode(slots, forKey: .textSlots) }
     }
 }
 
-/// At least half on screen for a second. Once per content key per host instance.
+/// At least half on screen, uncovered, for a second: once per appearance (``TriggerAppearances``), and once per showing of a presented look's container.
 internal struct TriggerImpressionEvent: AnalyticsEvent {
     static let eventName = TriggerWire.Event.impression
     static var requiredContext: Set<String> { triggerRequiredContext }

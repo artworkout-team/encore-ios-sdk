@@ -60,6 +60,8 @@ public enum NotPresentedReason: Equatable, Sendable {
     /// No enabled variant resolved for the requested use case; the SDK
     /// no-ops rather than falling back to the paywall sheet.
     case useCaseUnavailable
+    /// The host turned the SDK off (`Encore.shared.isEnabled = false`): nothing was requested or shown.
+    case disabled
     /// Network, decoding, or integration failure.
     case error(EncoreError)
 }
@@ -78,6 +80,7 @@ internal extension NotPresentedReason {
         case .noOffers:           return "no_offer_available"
         case .experimentControl:  return "experiment_control"
         case .useCaseUnavailable: return "use_case_unavailable"
+        case .disabled:           return "disabled"
         case .error(let error):   return error.typeIdentifier
         }
     }
@@ -99,20 +102,46 @@ public struct ClaimedOffer: Sendable, Equatable {
     /// The user tapped "Yes, I finished" and Encore's server granted the prize. Their
     /// word, not a conversion: it never changes the outcome's stage.
     public let userConfirmedCompletion: Bool
+    /// The link the user opened for this claim. It carries their transaction id, so whoever opens it
+    /// completes the offer as this user: treat it as theirs and keep it out of third-party logs.
+    /// Creditable while the claim is open, for as long as the advertiser's network attributes it
+    /// (often up to ~30 days; Encore sets no fixed expiry). Nil for demo offers, non-web links and links with no transaction id.
+    /// Unlike Android and web, a `transactionId` does not imply a link: with no server transaction it is an analytics id no link carries.
+    public let claimURL: String?
 
     /// The 2.2 initializer, kept as its own symbol so binaries built against 2.2 still link.
     public init(offerId: String? = nil, campaignId: String, advertiserName: String, transactionId: String? = nil) {
         self.init(offerId: offerId, campaignId: campaignId, advertiserName: advertiserName,
-                  transactionId: transactionId, userConfirmedCompletion: false)
+                  transactionId: transactionId, userConfirmedCompletion: false, claimURL: nil)
     }
 
+    /// The 2.3 initializer, kept as its own symbol so binaries built against 2.3 and 2.4 still link.
     public init(offerId: String? = nil, campaignId: String, advertiserName: String, transactionId: String? = nil, userConfirmedCompletion: Bool) {
+        self.init(offerId: offerId, campaignId: campaignId, advertiserName: advertiserName,
+                  transactionId: transactionId, userConfirmedCompletion: userConfirmedCompletion, claimURL: nil)
+    }
+
+    /// `claimURL` has no default so a call naming neither new argument still resolves to the earlier initializers.
+    public init(offerId: String? = nil, campaignId: String, advertiserName: String, transactionId: String? = nil,
+                userConfirmedCompletion: Bool = false, claimURL: String?) {
         self.offerId = offerId ?? campaignId
         self.campaignId = campaignId
         self.advertiserName = advertiserName
         self.transactionId = transactionId
         self.userConfirmedCompletion = userConfirmedCompletion
+        self.claimURL = claimURL
     }
+}
+
+/// Printed with `claimURL` redacted: the SDK logs results, and the link completes the offer as this user.
+extension ClaimedOffer: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String {
+        "ClaimedOffer(offerId: \(offerId), campaignId: \(campaignId), advertiserName: \(advertiserName), "
+            + "transactionId: \(transactionId ?? "nil"), userConfirmedCompletion: \(userConfirmedCompletion), "
+            + "claimURL: \(claimURL == nil ? "nil" : "<redacted>"))"
+    }
+
+    public var debugDescription: String { description }
 }
 
 internal extension ClaimedOffer {
@@ -126,7 +155,7 @@ internal extension ClaimedOffer {
 
     func confirmingCompletion() -> ClaimedOffer {
         ClaimedOffer(offerId: offerId, campaignId: campaignId, advertiserName: advertiserName,
-                     transactionId: transactionId, userConfirmedCompletion: true)
+                     transactionId: transactionId, userConfirmedCompletion: true, claimURL: claimURL)
     }
 }
 
@@ -231,6 +260,12 @@ internal extension PresentationResult {
         dismissal: DismissReason
     ) -> PresentationResult {
         .presented(Outcome(advertiser: advertiser, publisher: publisher, dismissal: dismissal))
+    }
+
+    /// The same record with the advertiser funnel untouched: what a user who did not make the claim gets.
+    var withoutClaim: PresentationResult {
+        guard case .presented(let o) = self else { return self }
+        return .presented(advertiser: .notAttempted, publisher: o.publisher, dismissal: o.dismissal)
     }
 }
 

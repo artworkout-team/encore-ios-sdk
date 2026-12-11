@@ -85,6 +85,11 @@ class SDUIConfigurationManager {
     /// must then no-op. See `layoutSource(for:)`. A mounted sheet passes its
     /// presentation's `strings` so the floor copy cannot change language under it.
     func layout(for useCase: UseCase, strings: SDKStrings? = nil) -> SDUIConfig? {
+        layout(for: useCase, strings: strings, ui: uiProvider(useCase))
+    }
+
+    /// `layout(for:strings:)` from one read of the remote configuration.
+    private func layout(for useCase: UseCase, strings: SDKStrings?, ui: UIConfiguration?) -> SDUIConfig? {
         #if DEBUG
         if !hasLoggedDevStatus {
             SDUIDevConfig.logStatus()
@@ -98,9 +103,8 @@ class SDUIConfigurationManager {
         }
         #endif
 
-        switch layoutSource(for: useCase) {
+        switch layoutSource(for: useCase, ui: ui) {
         case .remote:
-            let ui = uiProvider(useCase)
             Logger.info("✅ [SDUIConfig] Using remote template: variantId=\(ui?.variantId ?? "nil")")
             return ui?.template
         case .floor:
@@ -152,7 +156,10 @@ class SDUIConfigurationManager {
     /// The variant and its experiment from one read, so they always pair. The experiment
     /// is reported only when its remote template renders: a floor render is no exposure.
     func variant(for useCase: UseCase) -> (id: String?, experimentId: String?, renderedId: String?) {
-        let ui = uiProvider(useCase)
+        variant(for: useCase, ui: uiProvider(useCase))
+    }
+
+    private func variant(for useCase: UseCase, ui: UIConfiguration?) -> (id: String?, experimentId: String?, renderedId: String?) {
         let rendersRemote = layoutSource(for: useCase, ui: ui) == .remote
         return (ui?.variantId, rendersRemote ? ui?.experimentId : nil, rendersRemote ? ui?.variantId : nil)
     }
@@ -189,9 +196,26 @@ class SDUIConfigurationManager {
 
     /// The layout, variant and experiment one presentation renders and reports, resolved together.
     func presentationLayout(for useCase: UseCase, strings: SDKStrings) -> PresentationLayout {
-        let variant = variant(for: useCase)
-        return PresentationLayout(config: layout(for: useCase, strings: strings), variantId: variant.id,
-                                  experimentId: variant.experimentId, renderedVariantId: variant.renderedId)
+        // One read, so the variant, the layout and the raw template the skin rewrites always pair.
+        let ui = uiProvider(useCase)
+        let variant = variant(for: useCase, ui: ui)
+        let config = layout(for: useCase, strings: strings, ui: ui)
+        // Raw bytes only for a remote render, the one a skin may rewrite; a floor carries no tags.
+        var raw = layoutSource(for: useCase, ui: ui) == .remote ? ui?.rawTemplate : nil
+        #if DEBUG
+        if SDUIDevConfig.useDevConfig, useCase == .reduceChurn { raw = nil }
+        #endif
+        var layout = PresentationLayout(config: config, variantId: variant.id, experimentId: variant.experimentId,
+                                        renderedVariantId: variant.renderedId, rawTemplate: raw)
+        // Amendment 1: a remote render carries the default to draw if this device can't draw its scenes; a default
+        // the server sent in place of a 3D variant says which one was intended (stage `server`).
+        if layout.renderedVariantId != nil, let ui {
+            layout.sceneFallbackVariant = ui.fallback
+            if let intended = ui.intendedVariantId {
+                layout.sceneFallback = .init(intendedVariantId: intended, reason: ui.serverFallbackReason ?? "sdk_level", stage: "server")
+            }
+        }
+        return layout
     }
 
     /// Clears the forced-fallback latch. Call alongside
@@ -251,8 +275,10 @@ class SDUIConfigurationManager {
         }
     }
     #endif
-
-    private static func elementContainsTriggerIAP(_ element: SDUIElement) -> Bool {
+    /// origin/main's walk, unchanged, plus only the two new keys (§21.11, N-i4): a `rotation3D.back` on any
+    /// element and a scene's fallback. Every other element is walked exactly as on main.
+    static func elementContainsTriggerIAP(_ element: SDUIElement) -> Bool {
+        if element.rotation3DBacks.contains(where: { elementContainsTriggerIAP($0) }) { return true }
         switch element {
         case .button(let button):
             return button.action.type == .triggerIAP
@@ -278,17 +304,57 @@ class SDUIConfigurationManager {
 /// a config that lands mid-flow cannot change either under it.
 struct PresentationLayout {
     var config: SDUIConfig?
-    let variantId: String?
+    /// The variant drawn: on a scene fallback, the fallback's (amendment 1).
+    var variantId: String?
     /// Nil when no experiment chose the variant or `config` is the floor.
     var experimentId: String?
     /// The variant whose remote template renders, sent on the claim; nil on a floor render,
     /// where `variantId` still names the served variant the user never saw.
     var renderedVariantId: String?
+    /// The remote template's raw JSON, for the sheet skin; nil on a floor render.
+    var rawTemplate: Data? = nil
+    /// The served skin's id once a skinned `config` decoded; nil when no portal skin with an id drew.
+    var skinId: String? = nil
+    /// The drawn variant's own values when they aren't `ui.values` (a scene fallback's default copy).
+    var uiValues: UIValues? = nil
+    /// The default served beside a 3D variant, to draw when this device can't draw its scenes.
+    var sceneFallbackVariant: SceneFallbackVariant? = nil
+    /// Set once the 3D variant was not drawn: what was intended, why, and at which stage.
+    var sceneFallback: PresentationSceneFallbacks.Record? = nil
+    /// The scene that decided it, and the art wait in ms, for `sdk_sdui_variant_fallback`.
+    var sceneFallbackSceneId: String? = nil
+    var sceneFallbackSceneLevel: Int? = nil
+    var sceneFallbackLoadMs: Int? = nil
+
+    /// Draws the served default in place of a 3D variant this device can't draw (`stage: presentation`), keeping the
+    /// arm's experiment; the claim then names the default. With no default served, the presentation draws nothing.
+    mutating func renderSceneFallback(reason: String) {
+        let intended = variantId ?? ""
+        // A default that holds a scene itself would mount with no check: it counts as no default.
+        if let fallback = sceneFallbackVariant, let template = fallback.template, !template.root.containsScene {
+            config = fallback.template
+            variantId = fallback.variantId
+            renderedVariantId = fallback.variantId
+            rawTemplate = fallback.rawTemplate
+            uiValues = fallback.values
+            sceneFallback = .init(intendedVariantId: intended, reason: reason, stage: "presentation")
+        } else {
+            // Nothing the server named draws (the coordinator settles a floor or no sheet), so no variant is named.
+            config = nil
+            variantId = nil
+            renderedVariantId = nil
+            sceneFallback = .init(intendedVariantId: intended, reason: "no_fallback_variant", stage: "presentation")
+        }
+        skinId = nil
+        sceneFallbackVariant = nil
+    }
 
     /// Swaps in the floor after the layout was taken: no experiment and no rendered variant.
     mutating func renderFloor(_ floor: SDUIConfig?) {
         config = floor
         experimentId = nil
         renderedVariantId = nil
+        rawTemplate = nil
+        skinId = nil
     }
 }

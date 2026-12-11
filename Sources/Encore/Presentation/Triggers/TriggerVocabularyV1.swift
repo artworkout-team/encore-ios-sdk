@@ -19,8 +19,8 @@ extension TriggerVocabulary {
         let rotation = TriggerFieldKind.number(-360...360)
         let inset = TriggerFieldKind.number(0...64)
         let spacing = TriggerFieldKind.number(-16...64)
-        let radius = TriggerFieldKind.number(0...240)
-        let lineWidth = TriggerFieldKind.number(0...16)
+        let radius = TriggerFieldKind.number(TriggerVocabulary.cornerRadiusRange)
+        let lineWidth = TriggerFieldKind.number(TriggerVocabulary.lineWidthRange)
         let count = TriggerFieldKind.number(0...100)
         let color = TriggerFieldKind.object(TriggerObjectSchema([
             "hex": number,
@@ -84,6 +84,12 @@ extension TriggerVocabulary {
             "loop": .object(TriggerObjectSchema([
                 "duration": duration, "phaseOffset": unit, "curve": curve,
                 "keyframes": .objects(keyframe), "reducedMotion": .object(pose),
+                // The sheet's loop keys, with its ranges (2.8.0): a wait before the first cycle, and how many.
+                "delay": TriggerFieldKind.number(0...30), "repeatCount": .integer(1...1000),
+            ])),
+            // An entrance played once per drawn content (2.8.0), with the sheet's ranges and the trigger's pose.
+            "enter": .object(TriggerObjectSchema([
+                "from": .object(pose), "duration": .numberOver(0, upTo: 10), "delay": TriggerFieldKind.number(0...10), "curve": curve,
             ])),
             "layoutDirection": .scalar(allowed: ["ltr"]),
             "accessibilityHidden": number,
@@ -109,7 +115,7 @@ extension TriggerVocabulary {
                 "systemImage": TriggerObjectSchema(["systemName": .symbol, "font": font, "color": color, "style": style]),
                 "asyncImage": TriggerObjectSchema([
                     "url": number, "contentMode": .scalar(allowed: ["fit", "fill"]),
-                    "placeholderColor": color, "fallback": .element, "style": style,
+                    "placeholderColor": color, "fallback": .element, "style": style, "animation": .lottie,
                 ]),
                 "button": TriggerObjectSchema([
                     "content": .element, "action": .action, "disabled": number,
@@ -139,10 +145,18 @@ extension TriggerVocabulary {
                 "group": TriggerObjectSchema(["content": .element, "style": style]),
                 "empty": TriggerObjectSchema([:]),
                 "progress": TriggerObjectSchema([
-                    "value": .object(TriggerObjectSchema([
+                    // Exactly one kind: a time span, a literal, or a number the host supplies.
+                    "value": .oneOf(TriggerObjectSchema([
                         "timeRemaining": .object(TriggerObjectSchema(["from": .timeKey, "to": .timeKey])),
                         "literal": unit,
+                        "host": .hostNumber,
                     ])),
+                    "shape": .scalar(allowed: ["bar", "ring"]),
+                    "lineWidth": TriggerFieldKind.number(1...24),
+                    // A segmented ring; on a bar they are accepted and ignored, like lineWidth.
+                    "segments": .integer(1...12),
+                    "segmentGap": TriggerFieldKind.number(0...45),
+                    "segmentFill": .scalar(allowed: ["continuous", "whole"]),
                     "fillColor": color, "trackColor": color, "style": style,
                 ]),
                 "marquee": TriggerObjectSchema([
@@ -158,7 +172,7 @@ extension TriggerVocabulary {
             conditions: [
                 "hasValue": number,
                 "valueEquals": .object(TriggerObjectSchema(["key": number, "value": number])),
-                "stateEquals": .scalar(allowed: ["idle", "busy"]),
+                "stateEquals": .scalar(allowed: ["idle", "busy", "hint"]),
                 "and": .conditions,
                 "or": .conditions,
                 "not": .condition,
@@ -169,18 +183,19 @@ extension TriggerVocabulary {
 }
 
 extension TriggerLookRules {
-    /// GiftsButton: copy, its icon, the held offers (count, first perk, whether any is new) and their
-    /// logos; no times; never dismissible.
+    /// GiftsButton: copy, its icon, the held offers (count, first perk, whether any is new), their
+    /// logos, the app's host state (status, percent, progress) and `dayEnd`; never dismissible.
     static let giftsButton = TriggerLookRules(
-        values: ["title", "subtitle", "cta", "layout", "icon", "appIconUrl", "offersTitle", "offerCount", "perk", "isNew"],
-        times: [],
+        values: ["title", "subtitle", "cta", "layout", "icon", "appIconUrl", "offersTitle", "offerCount", "perk", "isNew", "hostStatus", "hostPercent"],
+        times: ["dayEnd"],
         lists: [
             "offerLogos": ["logoUrl", "advertiserName", "advertiserInitial", "perk"],
             "offerLogosA": ["logoUrl", "advertiserName", "advertiserInitial", "perk"],
             "offerLogosB": ["logoUrl", "advertiserName", "advertiserInitial", "perk"],
         ],
         dismissible: false,
-        behavior: TriggerBehavior.steps["giftsButton"] ?? [:]
+        behavior: TriggerBehavior.steps["giftsButton"] ?? [:],
+        hostNumbers: ["progress"]
     )
 
     /// ClaimReminder: copy, the advertiser, the claim's window and its logos.

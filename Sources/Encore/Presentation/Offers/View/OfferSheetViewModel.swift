@@ -62,19 +62,22 @@ private struct CompletionPrompt {
 @MainActor
 @available(iOS 17.0, *)
 class OfferSheetViewModel: ObservableObject {
+    /// Declared, so the default getter never reflects over this class's fields.
+    nonisolated(unsafe) let objectWillChange = ObservableObjectPublisher()
+
     // MARK: - Published Properties
     
-    @Published var currentOfferIndex: Int? = 0
+    @DirectPublished var currentOfferIndex: Int? = 0
     /// Drives the in-app Safari presented as a `.sheet` (0.95 detent + drag
     /// indicator) — the old/default (`.inAppSheet`) claim presentation. SwiftUI
     /// needs distinct modifiers for `.sheet` vs `.fullScreenCover`, so the two
     /// in-app modes use two separate wrappers; only one is ever non-nil.
-    @Published var safariSheetWrapper: SafariURLWrapper?
+    @DirectPublished var safariSheetWrapper: SafariURLWrapper?
     /// Drives the in-app Safari presented as a `.fullScreenCover` — the opt-in
     /// `.inAppBrowser` claim presentation.
-    @Published var safariCoverWrapper: SafariURLWrapper?
+    @DirectPublished var safariCoverWrapper: SafariURLWrapper?
     /// The `.inAppPreload` claim: set on the tap, before any await; nil otherwise.
-    @Published var claimPreload: ClaimPreloadController?
+    @DirectPublished var claimPreload: ClaimPreloadController?
     /// The steps-screen preload: the selected offer's link loading off screen before the Continue tap.
     private var stepsPreload: StepsPreload?
     private var stepsPreloadObservation: AnyCancellable?
@@ -85,7 +88,7 @@ class OfferSheetViewModel: ObservableObject {
     private var preloadAccount: PreloadAccount?
     /// The app is in the background: nothing starts a preload until it returns.
     private var isAppBackgrounded = false
-    @Published var verificationState: VerificationState = .idle
+    @DirectPublished var verificationState: VerificationState = .idle
 
     enum VerificationState {
         case idle
@@ -106,7 +109,11 @@ class OfferSheetViewModel: ObservableObject {
     /// host-facing `PurchaseRequest` and the outcomes stream.
     let placementLabel: String?
     let offerContext: OfferContext
-    let completionHandler: SheetDismissHandler
+    /// Replaced by embedded rows after each delivery: one embed hosts many claims.
+    var completionHandler: SheetDismissHandler
+    /// The sheet, or embedded offer rows, which stamp their events and skip the sheet-only effects.
+    /// Offer rows redraw it when the mount's container or grid style changes.
+    var surface: OfferRenderSurface
     
     /// One impression id per campaign, minted when the sheet is built so every claim has one. See docs/architecture/analytics-funnel.md#impression-id.
     private var impressionIds: [String: String] = [:]
@@ -123,6 +130,8 @@ class OfferSheetViewModel: ObservableObject {
     private var presentedIndex: [String: Int] = [:]
     private var pendingOffer: Offer?
     private var verificationPoller: VerificationPoller?
+    /// Test seam; default polls the server.
+    var pollVerification: @MainActor (VerificationPoller) async throws -> VerificationPollResult = { try await $0.poll() }
     private var pendingTransactionId: String?
     /// Analytics context of the claim under strict verification, captured at
     /// staging so the async poll success can emit `sdk_offer_verified` with it.
@@ -139,6 +148,8 @@ class OfferSheetViewModel: ObservableObject {
     /// forming a cycle (the view retains viewModel → viewModel → context is
     /// already a non-owning edge).
     private weak var sduiContext: SDUIContext?
+    /// The screen the last claim started on; a failure releases only that screen's hold.
+    private var claimTransition: Int?
 
     /// Stable container-owned dismissal callback. Using SwiftUI's
     /// `@Environment(\.dismiss)` here makes the offer view observe a
@@ -198,6 +209,8 @@ class OfferSheetViewModel: ObservableObject {
     /// author a post-claim screen — those keep the existing grant-then-dismiss
     /// behavior untouched.
     private var pendingClaimSuccessState: String?
+    /// Where the pending claim goes if it can't start (`onFailureState`); cleared with the claim.
+    private var pendingClaimFailureState: String?
 
     /// True while a claim's return is the app coming back to the foreground:
     /// the EXTERNAL browser, or an App Store link, which leaves the in-app browser
@@ -224,9 +237,11 @@ class OfferSheetViewModel: ObservableObject {
     /// How long a promised Yes waits for the server's grant before failing closed.
     static let selfReportTimeout: TimeInterval = 5
 
-    /// Campaigns this user said they finished; written on every Yes.
-    var selfReportedCampaigns = Encore.shared.selfReportedCampaigns
+    /// Campaigns the server refused as already completed; written only on that 409.
+    var completedCampaigns = Encore.shared.completedCampaigns
     var selfReporter: SelfReportSending = SelfReporter.live
+    /// Drops cached searches once a Yes is sent: they predate it, so they lack `selfReported`.
+    var clearOffersCache: () -> Void = { offersManager?.clearCache() }
     /// The Encore user right now. The prize goes only to the user the sheet opened for.
     var currentUserId: () -> String? = { userManager?.currentUserId }
     /// Whether the app identified the user; anonymous users are promised nothing.
@@ -237,11 +252,15 @@ class OfferSheetViewModel: ObservableObject {
     private var promiseShown = false
     /// Why no promise was written, when the variant asks the question.
     private var promiseIneligibility: PublisherRewardIneligibility?
+    /// Campaigns said Yes to in this sheet: they stay listed but promise no second prize.
+    private var answeredCampaignIds: Set<String> = []
     /// A Yes waiting for (or sending) its self-report; further Yes taps are ignored.
     private var selfReportTask: Task<Void, Never>?
     private var claimTask: Task<Void, Never>?
+    /// Claims whose transaction is still out. A screen re-entered meanwhile re-fires its timer; that claim waits.
+    private var claimTransactionsPending = 0
     /// Offers dropped from this sheet because the user already finished them.
-    @Published private(set) var hiddenCampaignIds: Set<String> = []
+    @DirectPublished private(set) var hiddenCampaignIds: Set<String> = []
     /// When the offer link opened, and how long the user was away once back.
     private var claimOpenedAt: Date?
     private var claimSecondsAway: Int?
@@ -315,9 +334,13 @@ class OfferSheetViewModel: ObservableObject {
     
     /// The layout this presentation rendered with, taken once when it mounted.
     private let layout: SDUIConfig?
+    /// The presentation decided its own layout (the coordinator's snapshot): never read the live config, even with no template.
+    private let layoutDecided: Bool
     /// The variant whose remote template this sheet rendered, sent on every claim from it.
     /// Nil on a floor render, so the server never freezes a reward the sheet did not show.
     private let claimVariantId: String?
+    /// The portal skin this sheet drew with, sent on each `sdk_offer_presented` as `skin_id`.
+    private let skinId: String?
 
     // MARK: - Initialization
     
@@ -330,9 +353,15 @@ class OfferSheetViewModel: ObservableObject {
         offerContext: OfferContext,
         completionHandler: SheetDismissHandler,
         layout: SDUIConfig? = nil,
-        claimVariantId: String? = nil
+        layoutDecided: Bool = false,
+        claimVariantId: String? = nil,
+        skinId: String? = nil,
+        surface: OfferRenderSurface = .sheet
     ) {
+        self.surface = surface
         self.layout = layout
+        self.layoutDecided = layoutDecided || layout != nil
+        self.skinId = skinId
         self.claimVariantId = claimVariantId
         self.offerResponse = offerResponse
         self.userId = userId
@@ -355,6 +384,16 @@ class OfferSheetViewModel: ObservableObject {
         followClaimEnabled(on: sduiContext)
     }
 
+    /// Sends the renderer's taps, and a completion or timer's close or claim, to `handleSDUIAction`.
+    func routeActions(from context: SDUIContext) {
+        context.onAction = { [weak self] action, offer in self?.handleSDUIAction(action, offer: offer) }
+        context.onFlowAction = { [weak self] action, offer in self?.handleSDUIAction(action, offer: offer, trigger: .flow) }
+        context.isClaimInFlight = { [weak self] in
+            guard let self else { return false }
+            return isPreloadClaimInFlight || claimTransactionsPending > 0
+        }
+    }
+
     /// The host can turn claiming off or on while this sheet is open; the sheet follows it.
     private func followClaimEnabled(on context: SDUIContext) {
         claimEnabledObservation = Encore.shared.claimEnabledChanges
@@ -373,6 +412,12 @@ class OfferSheetViewModel: ObservableObject {
     
     // MARK: - Lifecycle
     
+    /// Rows have no sheet to bind a dismiss to: a served close in the block does nothing.
+    func bindEmbedded(sduiContext: SDUIContext) {
+        self.sduiContext = sduiContext
+        followClaimEnabled(on: sduiContext)
+    }
+
     private func subscribeToLifecycle() {
         Encore.shared.lifecycle?.didBackground
             .sink { [weak self] in self?.trackOfferClose(reason: .appBackgrounded) }
@@ -448,7 +493,7 @@ class OfferSheetViewModel: ObservableObject {
         #if DEBUG
         if let override = _offerLinkPresentationOverride { return override }
         #endif
-        return (layout ?? sduiConfigManager?.layout(for: offerContext.useCase))?.offerLinkPresentation ?? .default
+        return (layoutDecided ? layout : sduiConfigManager?.layout(for: offerContext.useCase))?.offerLinkPresentation ?? .default
     }
 
     /// Open the offer URL in the user's actual browser. Returns whether the
@@ -469,6 +514,12 @@ class OfferSheetViewModel: ObservableObject {
     /// Handle offer tap - starts transaction and opens Safari.
     /// Sync interface for view binding; internally manages async work.
     func handleOfferTap(_ offer: Offer) {
+        startClaim(offer, timed: false)
+    }
+
+    /// `timed`: a screen's timer claimed, so a refused system browser fails the claim instead of
+    /// falling back to the in-app one.
+    private func startClaim(_ offer: Offer, timed: Bool) {
         // A second tap before the cover takes over must not start a second claim,
         // and nor may a tap while a Yes waits for the server.
         if isPreloadClaimInFlight || selfReportTask != nil {
@@ -476,9 +527,10 @@ class OfferSheetViewModel: ObservableObject {
             return
         }
         presentIfUnseen(offer)
+        claimTransition = sduiContext?.stateTransitionCount
         // Funnel denominator: fires before any guard so a failing claim path
         // is tapped-but-no-claimed, never invisible.
-        track(OfferClaimTappedEvent(context(for: offer), transactionId: ensureTransactionId()))
+        track(OfferClaimTappedEvent(context(for: offer), transactionId: ensureTransactionId(), surface: surface.eventValue))
         // A new claim abandons any earlier one still waiting for a foreground,
         // so that return can never complete an offer whose link did not open.
         pendingExternalClaim = false
@@ -500,6 +552,7 @@ class OfferSheetViewModel: ObservableObject {
             }
             Logger.warn("❌ transactionsManager not available")
             track(OfferClaimFailedEvent(context(for: offer), reason: .managerUnavailable))
+            claimDidNotStart()
             return
         }
 
@@ -512,10 +565,18 @@ class OfferSheetViewModel: ObservableObject {
         }
         let preloadedTransactionId = handedOver?.transactionId
 
+        claimTransactionsPending += 1
         claimTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let transactionId = try await startTransaction(offer)
+                let transactionId: String
+                do {
+                    transactionId = try await startTransaction(offer)
+                    claimTransactionsPending -= 1
+                } catch {
+                    claimTransactionsPending -= 1
+                    throw error
+                }
                 // Left through the claim screen's ×: already settled as a failure.
                 if let preload, preload.isAbandoned {
                     Logger.info(.offers, "Claim abandoned before the transaction returned; not opening the link")
@@ -525,8 +586,9 @@ class OfferSheetViewModel: ObservableObject {
                 // Strict mode gates the grant on verification — persist the
                 // claim so it survives swipe-away/process death and can be
                 // reconciled (→ outcomes stream) on a later foreground/launch.
-                if Encore.shared.configuration?.unlock == .strict {
-                    strictUnlockReconciler?.notePending(transactionId: transactionId, placementId: placementLabel, useCase: offerContext.useCase)
+                // Another user by now: nothing is kept for them, as Android's verifyClaimOn.
+                if Encore.shared.configuration?.unlock == .strict, isSheetUser {
+                    strictUnlockReconciler?.notePending(transactionId: transactionId, placementId: placementLabel, useCase: offerContext.useCase, ownerUserId: sheetOwner)
                 }
                 trackOfferClaimed(offer, transactionId: transactionId)
 
@@ -545,7 +607,7 @@ class OfferSheetViewModel: ObservableObject {
 
                 guard let url = URL(string: finalUrl) else {
                     endClaimPreload(preload)
-                    Logger.warn("❌ Claim started but destination URL failed to parse: \(finalUrl)")
+                    Logger.warn("❌ Claim started but destination URL failed to parse")
                     track(OfferClaimFailedEvent(context(for: offer), reason: .invalidDestinationUrl, transactionId: transactionId))
                     abandonUnopenedClaim()
                     return
@@ -596,8 +658,12 @@ class OfferSheetViewModel: ObservableObject {
                     if !opened {
                         pendingExternalClaim = false
                         // SFSafariViewController raises on any scheme but http(s), so only those can fall back.
-                        if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-                            Logger.warn("⚠️ System browser unavailable; opening the claim in the in-app browser: \(url)")
+                        if timed {
+                            Logger.warn("❌ System browser unavailable; a timed claim never opens in the app (\(url.host ?? "no host"))")
+                            track(OfferClaimFailedEvent(context(for: offer), reason: .externalBrowserUnavailable, transactionId: transactionId))
+                            abandonUnopenedClaim()
+                        } else if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                            Logger.warn("⚠️ System browser unavailable; opening the claim in the in-app browser (\(url.host ?? "no host"))")
                             track(OfferClaimFailedEvent(context(for: offer), reason: .externalBrowserUnavailable, transactionId: transactionId))
                             logClaim(offer, transactionId: transactionId)
                             presentInAppBrowser(url, for: offer)
@@ -607,8 +673,9 @@ class OfferSheetViewModel: ObservableObject {
                                 appStorePageReached = false
                             }
                         } else {
-                            Logger.warn("❌ Claim started but system browser could not open URL: \(url)")
+                            Logger.warn("❌ Claim started but system browser could not open URL (\(url.host ?? "no host"))")
                             track(OfferClaimFailedEvent(context(for: offer), reason: .invalidDestinationUrl, transactionId: transactionId))
+                            abandonUnopenedClaim()
                         }
                     }
                 case .inAppBrowser:
@@ -634,8 +701,9 @@ class OfferSheetViewModel: ObservableObject {
                     endClaimPreload(preload)
                     Logger.info(.offers, "Claim refused: this user already completed the offer")
                     track(OfferClaimFailedEvent(context(for: offer), reason: .alreadyCompleted))
+                    claimDidNotStart()
                     pendingClaimSuccessState = nil
-                    selfReportedCampaigns.add(campaignId: offer.id, userId: userId)
+                    completedCampaigns.add(campaignId: offer.id, userId: userId)
                     hideCampaign(offer.id)
                     if visibleOffers.isEmpty {
                         completionHandler.handleImmediate(dismissal: .flowCompleted)
@@ -645,6 +713,7 @@ class OfferSheetViewModel: ObservableObject {
                     endClaimPreload(preload)
                     Logger.warn(.offers, "Failed to start transaction: \(error)")
                     track(OfferClaimFailedEvent(context(for: offer), reason: .transactionStartFailed, errorDescription: error.localizedDescription))
+                    claimDidNotStart()
                     completionHandler.stageAdvertiser(.failed(error))
                 }
             } catch {
@@ -652,6 +721,7 @@ class OfferSheetViewModel: ObservableObject {
                 endClaimPreload(preload)
                 Logger.warn(.offers, "Failed to start transaction: \(error)")
                 track(OfferClaimFailedEvent(context(for: offer), reason: .transactionStartFailed, errorDescription: error.localizedDescription))
+                claimDidNotStart()
                 completionHandler.stageAdvertiser(.failed(.transport(.network(error))))
             }
         }
@@ -685,15 +755,30 @@ class OfferSheetViewModel: ObservableObject {
 
     /// A claim made in this sheet, logged as open with what the reminder shows.
     private func logClaim(_ offer: Offer, transactionId: String) {
+        guard isSheetUser else { return }
         let claim = ClaimedOffer(offerId: offer.id, campaignId: offer.id, advertiserName: offer.advertiserName, transactionId: transactionId)
         ClaimLog.shared.record(claim, verified: false, logoUrl: offer.displayLogoUrl, perk: offer.perk,
-                               useCase: offerContext.useCase, placement: placementLabel, userId: userId)
+                               useCase: offerContext.useCase, placement: placementLabel, userId: sheetOwner)
+    }
+
+    /// A claim that didn't start goes to its `onFailureState` while its screen still shows; with none, the screen's
+    /// hold lifts so the user is never trapped.
+    private func claimDidNotStart() {
+        let failureState = pendingClaimFailureState
+        pendingClaimFailureState = nil
+        guard let sduiContext else { return }
+        if let failureState, claimTransition == sduiContext.stateTransitionCount {
+            applyTransition(failureState, on: sduiContext, logPrefix: "[Claim failed]")
+        } else {
+            sduiContext.claimDidNotStart(onTransition: claimTransition)
+        }
     }
 
     /// The transaction started but no link opened: nothing may complete this claim later.
     private func abandonUnopenedClaim() {
         pendingOffer = nil
         pendingTransactionId = nil
+        claimDidNotStart()
     }
 
     // MARK: - Claim Preload
@@ -800,6 +885,7 @@ class OfferSheetViewModel: ObservableObject {
         if let offer {
             track(OfferClaimFailedEvent(context(for: offer), reason: .transactionStartFailed, errorDescription: Self.claimAbandonedDescription))
         }
+        claimDidNotStart()
         completionHandler.stageAdvertiser(.failed(.transport(.network(URLError(.cancelled)))))
     }
 
@@ -854,7 +940,7 @@ class OfferSheetViewModel: ObservableObject {
     /// Follows the sheet's state and selection once its config is in. A no-op without a preload state.
     func startStepsPreload(on context: SDUIContext) {
         guard stepsPreloadObservation == nil, stepsPreloadState != nil else { return }
-        // `@Published` publishes before the property changes, so the new values come from the stream.
+        // A `$` stream publishes before the property changes, so the new values come from the stream.
         // Only the explicit selection (a tap, a swipe, initialSelection), never the card the claim
         // falls back to with nothing picked: a preload books a click.
         stepsPreloadObservation = context.$currentState
@@ -916,8 +1002,7 @@ class OfferSheetViewModel: ObservableObject {
     /// The resolved claim link has a `TRANSACTION_ID` slot. Without one the preloaded click
     /// could not be tied to the claim, so the server would not attribute it.
     static func carriesTransactionId(_ offer: Offer) -> Bool {
-        let probe = "encore-preload-probe"
-        return offer.claimURLString(transactionId: probe)?.contains(probe) ?? false
+        offer.hasTransactionSlot
     }
 
     private func beginStepsPreload(for offer: Offer) {
@@ -1202,7 +1287,9 @@ class OfferSheetViewModel: ObservableObject {
             offerId: offer.id,
             campaignId: offer.id,
             advertiserName: offer.advertiserName,
-            transactionId: pendingTransactionId ?? currentTransactionId
+            transactionId: pendingTransactionId ?? currentTransactionId,
+            // Only the server's transaction: `currentTransactionId` is an analytics id no link carries.
+            claimURL: pendingTransactionId.flatMap { offer.publisherClaimURL(transactionId: $0) }
         )
 
         if unlockMode == .strict {
@@ -1220,7 +1307,7 @@ class OfferSheetViewModel: ObservableObject {
         Logger.debug("✅ [OPTIMISTIC] Safari dismiss → recording claim")
         ClaimLog.shared.noteOffer(logoUrl: offer.displayLogoUrl, perk: offer.perk, campaignId: claim.campaignId)
         completionHandler.stageAdvertiser(.claimed(claim))
-        track(OfferClaimReturnedEvent(context(for: offer), transactionId: claim.transactionId))
+        track(OfferClaimReturnedEvent(context(for: offer), transactionId: claim.transactionId, secondsAway: claimSecondsAway))
         finishClaimFlow(claim: claim)
     }
 
@@ -1233,10 +1320,12 @@ class OfferSheetViewModel: ObservableObject {
         // into a later claim.
         let successState = pendingClaimSuccessState
         pendingClaimSuccessState = nil
+        pendingClaimFailureState = nil
         let isPostClaimStateFlow = (successState != nil)
 
         if let claim { claimedOffer = claim }
-        Task { try? await entitlementsManager?.refreshEntitlements() }
+        // The sheet's optimistic refresh; embedded rows leave entitlements to the host (design section 2).
+        if !surface.isEmbedded { Task { try? await entitlementsManager?.refreshEntitlements() } }
 
         // Post-claim screen: keep the sheet up; delivery happens on its close.
         if let successState, let sduiContext {
@@ -1286,7 +1375,7 @@ class OfferSheetViewModel: ObservableObject {
         // paths still carry the fact; verification upgrades it to .verified.
         ClaimLog.shared.noteOffer(logoUrl: offer.displayLogoUrl, perk: offer.perk, campaignId: claim.campaignId)
         completionHandler.stageAdvertiser(.claimed(claim))
-        track(OfferClaimReturnedEvent(context(for: offer), transactionId: transactionId))
+        track(OfferClaimReturnedEvent(context(for: offer), transactionId: transactionId, secondsAway: claimSecondsAway))
         // Stash context for the async poll so sdk_offer_verified can carry it.
         verifyingClaimContext = context(for: offer)
 
@@ -1305,9 +1394,20 @@ class OfferSheetViewModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let result = try await poller.poll()
+                let result = try await pollVerification(poller)
                 guard self.verificationPoller === poller else { return }
                 switch result {
+                case .verified where !isSheetUser:
+                    // The user changed mid-poll: the claim stays pending for its owner, nothing is granted or sent.
+                    Logger.debug("👤 [STRICT] User changed while verifying; the claim waits for its owner")
+                    verifyingClaimContext = nil
+                    verificationState = .idle
+                    verificationPoller = nil
+                    pendingTransactionId = nil
+                    let claim = pendingClaimIdentity
+                    pendingClaimIdentity = nil
+                    finishClaimFlow(claim: claim)
+
                 case .verified:
                     Logger.debug("✅ [STRICT] Verified → granting")
                     if let ctx = verifyingClaimContext {
@@ -1366,9 +1466,31 @@ class OfferSheetViewModel: ObservableObject {
         verificationState = .idle
         pendingTransactionId = nil
         verifyingClaimContext = nil
-        // Explicit user cancel — don't resurrect the claim on next launch.
-        strictUnlockReconciler?.clearPending()
+        // Explicit user cancel: don't resurrect the claim on next launch. Another user's cancel keeps it for its owner.
+        if isSheetUser { strictUnlockReconciler?.clearPending() }
         completionHandler.handleImmediate(dismissal: .userTappedClose)
+    }
+
+    // MARK: - Scene Hold
+
+    private var sceneHeldReported = false
+
+    /// A mounted scene failed and holds its last frame (amendment 1): reported once, with nothing switched.
+    func trackSceneHeld(reason: String, sceneId: String, sceneLevel: Int) {
+        guard !sceneHeldReported, let variantId else { return }
+        sceneHeldReported = true
+        analyticsClient?.track(SDUIVariantFallbackEvent(
+            intendedVariantId: variantId, variantId: variantId, experimentId: experimentId, sceneFallbackReason: reason,
+            stage: "mounted", sceneId: sceneId, sceneLevel: sceneLevel, loadMs: nil, presentationId: presentationId,
+            useCase: offerContext.useCase.rawValue, placementId: placementLabel))
+    }
+
+    /// One scene play ended: how, how far, and its frame clock.
+    func trackSceneSession(_ summary: SceneSessionSummary) {
+        analyticsClient?.track(SceneSessionEvent(summary, presentationId: presentationId, variantId: variantId,
+                                                 experimentId: experimentId, useCase: offerContext.useCase.rawValue,
+                                                 placementId: placementLabel,
+                                                 fontMisses: SDUIAssetFontLoader.shared.decision(for: presentationId)))
     }
 
     // MARK: - SDUI Action Dispatch
@@ -1386,13 +1508,30 @@ class OfferSheetViewModel: ObservableObject {
         switch action.type {
         case .close:
             // Staged funnel facts (e.g. a claim) ride along automatically;
-            // this only records how the sheet ended.
-            completionHandler.stageDismissal(.userTappedClose)
+            // this only records how the sheet ended: a completion or timer is the flow ending, not a rejection.
+            completionHandler.stageDismissal(trigger == .flow ? .flowCompleted : .userTappedClose)
             onDismiss?()
         case .claimOffer:
             // Ignored before it can touch the in-flight claim's success state or question.
             if isPreloadClaimInFlight {
                 Logger.debug("Claim already in progress; ignoring tap")
+                return
+            }
+            // Tap or timer, routed or not: a second claim now would take the first one's screen and routes.
+            if claimTransactionsPending > 0 {
+                Logger.debug(.offers, "A claim while the last claim's transaction is out; ignored")
+                return
+            }
+            // A claim that can't run goes where the variant says a failure goes, with no transaction.
+            let refused = !(sduiContext?.isClaimEnabled ?? true)
+                || (trigger == .flow && offerLinkPresentation.resolved != .external)
+            if refused {
+                Logger.warn(.offers, "A claim that can't run (claims off, or a timer off the external browser); not started")
+                if let failure = action.onFailureState, let sduiContext {
+                    applyTransition(failure, on: sduiContext, logPrefix: "[Claim refused]")
+                } else if trigger == .flow {
+                    sduiContext?.claimDidNotStart()
+                }
                 return
             }
             // Every claim is asked about afresh: eligibility is decided on return.
@@ -1403,7 +1542,8 @@ class OfferSheetViewModel: ObservableObject {
                 // Capture the post-claim state (if authored) before the claim
                 // opens Safari; consumed on Safari return in `finishClaimFlow`.
                 pendingClaimSuccessState = action.onSuccessState
-                handleOfferTap(offer)
+                pendingClaimFailureState = action.onFailureState
+                startClaim(offer, timed: trigger == .flow)
             }
         case .openUrl:
             openOfferLink(action: action, offer: offer)
@@ -1488,7 +1628,7 @@ class OfferSheetViewModel: ObservableObject {
         // shows the claimed offer's prize while the question has it. Set only here, with
         // the promise shown, so no card can promise without the sheet.
         context.offerValues = Dictionary(
-            offerResponse.offers.map { ($0.id, [PublisherRewardValueKey.title: cardPrize(for: $0)]) },
+            offerResponse.offers.map { ($0.id, [PublisherRewardValueKey.title: promisedPrize(for: $0)]) },
             uniquingKeysWith: { first, _ in first }
         )
         promiseShown = true
@@ -1500,6 +1640,18 @@ class OfferSheetViewModel: ObservableObject {
     private func cardPrize(for offer: Offer?) -> String? {
         if let label = offer?.publisherRewardLabel { return label }
         return offerResponse.publisherRewardMode == .onVerified ? nil : flatTitle
+    }
+
+    /// `cardPrize`, except none for an offer this user already said Yes to: it never pays twice.
+    private func promisedPrize(for offer: Offer?) -> String? {
+        guard let offer, !alreadyAnswered(offer.id) else { return nil }
+        return cardPrize(for: offer)
+    }
+
+    /// Said Yes in this sheet, or before (the server marks it `selfReported`).
+    private func alreadyAnswered(_ campaignId: String) -> Bool {
+        answeredCampaignIds.contains(campaignId)
+            || offerResponse.offers.contains { $0.id == campaignId && $0.selfReported }
     }
 
     private func claimedOffer(_ claim: ClaimedOffer) -> Offer? {
@@ -1522,7 +1674,7 @@ class OfferSheetViewModel: ObservableObject {
     private func titleQuestion(for claim: ClaimedOffer, in state: String, on context: SDUIContext) {
         guard promiseShown else { return }
         // Absent when this offer carries no prize, so a `hasValue` gate hides the line.
-        context.values[PublisherRewardValueKey.title] = cardPrize(for: claimedOffer(claim))
+        context.values[PublisherRewardValueKey.title] = promisedPrize(for: claimedOffer(claim))
         titledState = state
         // Not ended by a Yes: the answered question stays on screen until the sheet moves on.
         titledStateObservation = context.$currentState
@@ -1547,6 +1699,8 @@ class OfferSheetViewModel: ObservableObject {
         guard promiseShown else { return promiseIneligibility ?? .unverified }
         // This offer carries no prize (on_verified with no value): nothing to promise.
         guard cardPrize(for: claimedOffer(claim)) != nil else { return .noPrize }
+        // A Yes already counted for this offer; the server would answer per_offer.
+        guard !alreadyAnswered(claim.campaignId) else { return .perOffer }
         return nil
     }
 
@@ -1595,21 +1749,23 @@ class OfferSheetViewModel: ObservableObject {
         if isSheetUser { trackCompletionAnswer(.no, for: prompt, userConfirmedCompletion: false, ineligibility: prompt.ineligibility) }
     }
 
-    /// Whether the Encore user is still the one this sheet opened for.
-    private var isSheetUser: Bool { currentUserId() == userId }
+    /// The user this sheet's claims belong to: who its anonymous user identified as, else its own user.
+    private var sheetOwner: String { claimOwner(of: userId) }
+
+    /// Whether the Encore user is still the sheet's owner (Android's `identityDiverged`, negated).
+    private var isSheetUser: Bool { currentUserId() == sheetOwner }
 
     private func endCompletionPrompt() {
         completionPrompt = nil
         completionPromptObservation = nil
     }
 
-    /// "Yes, I finished". Every Yes is recorded here and reported to the server,
-    /// which hides the offer for this user and alone decides the prize. A promised
-    /// Yes waits up to `selfReportTimeout` for `granted`; only that sets
-    /// `userConfirmedCompletion`. No answer means no flag.
+    /// "Yes, I finished". Every Yes is reported to the server, which alone decides the
+    /// prize; a Yes hides nothing. A promised Yes waits up to `selfReportTimeout` for
+    /// `granted`; only that sets `userConfirmedCompletion`. No answer means no flag.
     private func handleReportCompletion(_ action: SDUIAction) {
         guard let prompt = completionPrompt else {
-            finishYes(action: action, confirmed: false, campaignId: nil)
+            finishYes(action: action, confirmed: false)
             return
         }
         endCompletionPrompt()
@@ -1619,21 +1775,22 @@ class OfferSheetViewModel: ObservableObject {
         // would pay whoever is current now, not the user who tried the offer.
         guard isSheetUser else {
             Logger.info(.offers, "User changed while the sheet was open; the Yes confirms nothing")
-            finishYes(action: action, confirmed: false, campaignId: nil)
+            finishYes(action: action, confirmed: false)
             return
         }
         let campaignId = prompt.claim.campaignId
-        selfReportedCampaigns.add(campaignId: campaignId, userId: userId)
+        withdrawCardPrize(campaignId)
         guard let transactionId = prompt.claim.transactionId else {
             Logger.warn(.offers, "Yes on a claim with no transaction; nothing to report")
             trackCompletionAnswer(.yes, for: prompt, userConfirmedCompletion: false,
                                   ineligibility: prompt.ineligibility ?? .unverified)
-            finishYes(action: action, confirmed: false, campaignId: campaignId)
+            finishYes(action: action, confirmed: false)
             return
         }
         let report = SelfReport(
             transactionId: transactionId,
-            userId: userId,
+            // The owner, not the sheet's anonymous id: an identify() since renamed that user on the server.
+            userId: sheetOwner,
             reportId: UUID().uuidString.lowercased(),
             publisherRewardId: promised ? prompt.rewardId : nil,
             dailyLimit: promised ? publisherRewardPolicy.dailyLimit : nil
@@ -1643,8 +1800,9 @@ class OfferSheetViewModel: ObservableObject {
         reporter.record(report)
         guard promised else {
             // Nothing to grant: move on without waiting.
+            clearOffersCache()
             trackCompletionAnswer(.yes, for: prompt, userConfirmedCompletion: false, ineligibility: prompt.ineligibility)
-            finishYes(action: action, confirmed: false, campaignId: campaignId)
+            finishYes(action: action, confirmed: false)
             return
         }
         let context = sduiContext
@@ -1654,11 +1812,13 @@ class OfferSheetViewModel: ObservableObject {
         selfReportTask = Task { [self] in
             let answer = await reporter.answer(for: report, waitingUpTo: Self.selfReportTimeout)
             selfReportTask = nil
+            // After the answer, so a search in the wait cannot re-cache the offer unmarked.
+            clearOffersCache()
             context?.isAwaitingAnswer = false
             // identify() or reset() during the wait: the grant is the old user's.
             guard isSheetUser else {
                 Logger.info(.offers, "User changed while the Yes waited; it confirms nothing")
-                finishYes(action: action, confirmed: false, campaignId: campaignId)
+                finishYes(action: action, confirmed: false)
                 return
             }
             var confirmed = false
@@ -1676,22 +1836,25 @@ class OfferSheetViewModel: ObservableObject {
                 reason = .unverified
             }
             trackCompletionAnswer(.yes, for: prompt, userConfirmedCompletion: confirmed, ineligibility: reason)
-            finishYes(action: action, confirmed: confirmed, campaignId: campaignId)
+            finishYes(action: action, confirmed: confirmed)
         }
     }
 
     /// Leaves the question. A confirmed Yes always ends the sheet, so no second
-    /// claim can follow it; otherwise the variant's own transition, with the
-    /// finished offer dropped from the list and the sheet closed if none remain.
-    private func finishYes(action: SDUIAction, confirmed: Bool, campaignId: String?) {
+    /// claim can follow it; otherwise the variant's own transition. The offer stays
+    /// listed: only a completion hides it.
+    private func finishYes(action: SDUIAction, confirmed: Bool) {
         // Closed or closing since the Yes started waiting: there is no sheet left to move.
         guard let sduiContext, !completionHandler.isEnding else { return }
-        var target = confirmed ? "close" : (action.onSuccessState ?? "close")
-        if target != "close", let campaignId {
-            hideCampaign(campaignId)
-            if visibleOffers.isEmpty { target = "close" }
-        }
+        let target = confirmed ? "close" : (action.onSuccessState ?? "close")
         applyTransition(target, on: sduiContext, logPrefix: "✅ [SelfReport]")
+    }
+
+    /// The card stays, but stops promising the prize this Yes already asked for.
+    private func withdrawCardPrize(_ campaignId: String) {
+        answeredCampaignIds.insert(campaignId)
+        guard promiseShown, let context = sduiContext else { return }
+        context.offerValues[campaignId] = [PublisherRewardValueKey.title: nil]
     }
 
     private func hideCampaign(_ campaignId: String) {
@@ -1982,7 +2145,7 @@ class OfferSheetViewModel: ObservableObject {
             presentIfUnseen(offers[index], at: index)
             // Lead-flow claim entry point; shares the eager transaction id the
             // lead and its deferred sdk_offer_claimed flush will carry.
-            track(OfferClaimTappedEvent(context(for: offers[index], at: index), transactionId: ensureTransactionId()))
+            track(OfferClaimTappedEvent(context(for: offers[index], at: index), transactionId: ensureTransactionId(), surface: surface.eventValue))
         }
 
         // The submitLead tap itself is tracked by `SDUIButtonTappedEvent`;
@@ -2200,8 +2363,8 @@ extension OfferSheetViewModel {
     /// The offer arrives by identity, not by index: this view model holds the
     /// BACKEND-ordered list while the tree renders the DISPLAY-ordered one, so
     /// under `offerDisplayOrder` an index alone names the wrong campaign.
-    func trackSDUIOfferImpression(_ offer: Offer, displayIndex: Int) {
-        recordImpression(offer, index: displayIndex)
+    func trackSDUIOfferImpression(_ offer: Offer, displayIndex: Int, surface: String? = nil) {
+        recordImpression(offer, index: displayIndex, surface: surface)
     }
 
     func trackOfferImpression(at index: Int) {
@@ -2211,7 +2374,7 @@ extension OfferSheetViewModel {
 
     /// Emits at most one `sdk_offer_presented` per campaign per presentation:
     /// the ledger is instance state and the sheet builds a view model per show.
-    private func recordImpression(_ offer: Offer, index: Int) {
+    private func recordImpression(_ offer: Offer, index: Int, surface: String? = nil) {
         // The visibility probe is geometry-only; a row that crosses 50% behind the claim cover was never seen.
         guard claimPreload == nil else { return }
         let campaignId = offer.id
@@ -2224,7 +2387,7 @@ extension OfferSheetViewModel {
         // "scroll" reads honestly for both axes — vertical lists scroll
         // and horizontal carousels scroll-snap; "swipe" was carousel-era
         // wording that misreads when the variant is a vertical list.
-        emitPresented(offer, index: index, trigger: index == 0 ? "initial_load" : "scroll")
+        emitPresented(offer, index: index, trigger: index == 0 ? "initial_load" : "scroll", surface: surface)
     }
 
     /// A tap proves the offer was seen: a claim before the visibility rule fired reports the impression first.
@@ -2233,23 +2396,29 @@ extension OfferSheetViewModel {
         emitPresented(offer, index: index ?? offers.firstIndex { $0.id == offer.id } ?? currentOfferIndex ?? 0, trigger: "claim")
     }
 
-    private func emitPresented(_ offer: Offer, index: Int, trigger: String) {
+    private func emitPresented(_ offer: Offer, index: Int, trigger: String, surface: String? = nil) {
+        // The sheet's first drawn offer: its time since the response is the next search's `offersRenderMs`.
+        if presentedIndex.isEmpty { ServeTimings.firstOfferDrawn(for: presentationId) }
         presentedIndex[offer.id] = index
         track(OfferPresentedEvent(
             context(for: offer, at: index), trigger: trigger,
-            imageCacheHit: SDUIImageLoader.imageCacheHit(for: offer)))
+            imageCacheHit: SDUIImageLoader.imageCacheHit(for: offer), skinId: skinId,
+            surface: self.surface.eventValue ?? surface, rowContainer: self.surface.rowContainer, blockLayout: self.surface.blockLayout))
     }
     
     // MARK: - Offer Event Tracking
     
     func trackOfferClaimed(_ offer: Offer, transactionId: String) {
         let ctx = context(for: offer)
-        track(OfferClaimedEvent(ctx, transactionId: transactionId))
+        track(OfferClaimedEvent(ctx, transactionId: transactionId, surface: surface.eventValue))
     }
     
     // MARK: - Close/Dismiss Tracking
 
     func trackOfferClose(reason: DismissReason) {
+        // Rows are not a sheet: no dismissal, no decline (design section 2).
+        if surface.isEmbedded { return }
+        sduiContext?.flushScrollSummary()
         // Cancel only — the poll task's identity guard needs the field intact
         // to clear it and surface .timedOut (Retry/Cancel) on return.
         verificationPoller?.cancel()

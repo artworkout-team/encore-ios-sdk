@@ -26,6 +26,9 @@ internal var remoteConfigManager: RemoteConfigurationManager? { Encore.shared.se
 internal var experimentManager: ExperimentManager? { Encore.shared.services?.experimentManager }
 internal var strictUnlockReconciler: StrictUnlockReconciler? { Encore.shared.services?.strictUnlockReconciler }
 
+/// Who a sheet opened for `userId` belongs to: the user that anonymous id identified as, else `userId`.
+@MainActor internal func claimOwner(of userId: String) -> String { strictUnlockReconciler?.owner(of: userId) ?? userId }
+
 // MARK: - Instance-Scoped Services (Not Configuration-Dependent)
 // Lives on Encore.shared directly, not in ServiceContainer.
 internal var lifecycle: AppLifecycle? { Encore.shared.lifecycle }

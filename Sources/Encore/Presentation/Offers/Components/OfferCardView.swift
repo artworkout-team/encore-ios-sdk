@@ -37,11 +37,6 @@ struct OfferCardView: View {
         Color(UIColor.label).opacity(0.1)
     }
     
-    /// The hero image's spoken name (`card.image`).
-    static func imageAccessibilityLabel(_ offer: Offer, strings: SDKStrings) -> String {
-        strings.format(.cardImage, ["offerName": offer.advertiserName])
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             // Offer Image (353x149). Filled into a fixed-ratio frame so the card
@@ -71,9 +66,8 @@ struct OfferCardView: View {
                     .cornerRadius(16)
                 }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: Self.imageAccessibilityLabel(offer, strings: offerContext.strings)))
-            .accessibilityAddTraits(.isImage)
+            // The advertiser name printed below already says whose picture this is, as for the logo.
+            .accessibilityHidden(true)
 
             // Content Container
             HStack(alignment: .center, spacing: 12) {

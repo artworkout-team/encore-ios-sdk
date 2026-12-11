@@ -29,7 +29,18 @@ struct SDUIStateAnimationModifier: ViewModifier {
     /// Nil means a hard cut, which is what every transition does today.
     static func animation(for spec: SDUIAnimationSpec?) -> Animation? {
         guard let spec else { return nil }
-        let duration = spec.resolvedDuration
+        let base = undelayed(spec)
+        let delay = spec.resolvedDelay * SDUIPhase0TimeScale.value
+        return delay > 0 ? base.delay(delay) : base
+    }
+
+    private static func undelayed(_ spec: SDUIAnimationSpec) -> Animation {
+        if let token = spec.curveToken.flatMap(SDUIMotionToken.init(rawValue:)) {
+            // The token applies the capture's slow motion itself.
+            return token.animation(duration: spec.duration.map { _ in spec.resolvedDuration })
+        }
+        // A delayed (Phase 0) spec is slowed with its delay in a capture; everything else runs as on main.
+        let duration = spec.resolvedDuration * (spec.delay != nil ? SDUIPhase0TimeScale.value : 1)
         switch spec.curve ?? .easeInOut {
         case .linear: return .linear(duration: duration)
         case .easeIn: return .easeIn(duration: duration)
@@ -48,21 +59,27 @@ struct SDUIStateAnimationModifier: ViewModifier {
 struct SDUIStyleModifier: ViewModifier {
     let style: SDUIStyle?
 
-    /// The state machine's state, read as a VALUE rather than through the
-    /// context reference.
-    ///
-    /// Through the context reference the read is not tracked, so a state
-    /// change rebuilt an identical modifier around an identical environment and
-    /// SwiftUI skipped this body: the element kept the state it mounted with,
-    /// which made every per-state style inert on a mounted sheet.
+    /// The state, read as a value: through the context reference the read is untracked, so SwiftUI
+    /// skipped this body on a state change and every per-state style stayed inert on a mounted sheet.
     @Environment(\.sduiCurrentState) private var currentState
+    @Environment(\.sduiVerticalSpacing) private var verticalSpacing
 
+    /// Shipped variants keep origin/main's rendering exactly (P1-3): only an element that uses a Phase 0
+    /// motion key (`rotation3D`, `stateAnimation.delay` or `.curveToken`) takes the scoped path, whose state
+    /// change animates its own opacity and transforms instead of the whole subtree.
+    @ViewBuilder
     func body(content: Content) -> some View {
-        // Resolved ONCE. `applied` reads it 31 times, and `resolved(forState:)`
-        // copies a struct with ten heap-backed optionals, so leaving this a
-        // computed property cost 31 copies per style modifier per render pass,
-        // at 27 call sites down a recursive tree — on every template,
-        // including the ones that use none of this.
+        if style?.usesPhase0Motion == true {
+            scopedBody(content)
+        } else {
+            mainBody(content)
+        }
+    }
+
+    // MARK: - origin/main's path, unchanged
+
+    private func mainBody(_ content: Content) -> some View {
+        // Resolved once: `applied` reads it 31 times, and each resolve copies a struct of ten heap-backed optionals.
         applied(content, active: style?.resolved(forState: currentState))
             // Keyed on the STATE, not on the resolved values. SwiftUI needs one
             // stable element whose properties changed, which is the whole
@@ -77,12 +94,109 @@ struct SDUIStyleModifier: ViewModifier {
     @ViewBuilder
     private func applied(_ content: Content, active: SDUIStyle?) -> some View {
         content
+            .modifier(SDUILeadingStyleChain(active: active, verticalSpacing: verticalSpacing))
+            .modifier(SDUIOpacityModifier(opacity: active?.opacity))
+            .modifier(SDUIMiddleStyleChain(active: active))
+            // Transforms applied last — after frame/background/overlay resolve —
+            // so scale/rotation/offset move the fully-composed element.
+            .modifier(SDUIScaleModifier(scale: active?.scale))
+            .modifier(SDUIRotationModifier(degrees: active?.rotation))
+            .modifier(SDUIOffsetModifier(offset: active?.offset))
+            .modifier(SDUITrailingModifiers(active: active))
+    }
+
+    // MARK: - The Phase 0 path
+
+    private func scopedBody(_ content: Content) -> some View {
+        // Resolved once: `applied` reads it 31 times, and each resolve copies a struct of ten heap-backed optionals.
+        let active = style?.resolved(forState: currentState)
+        // Only the transforms and the opacity a state can change animate, each inside a scoped
+        // `animation` body at its usual place in the chain: frame, padding and position never interpolate
+        // from a state change (B3). Keyed implicitly on the state: only a state change moves these values.
+        let animation = style?.animatesStateChange == true ? SDUIStateAnimationModifier.animation(for: style?.stateAnimation) : nil
+        return scopedApplied(content, active: active, animation: animation)
+    }
+
+    private func scopedApplied(_ content: Content, active: SDUIStyle?, animation: Animation?) -> some View {
+        content
+            .modifier(SDUILeadingStyleChain(active: active, verticalSpacing: verticalSpacing))
+            .modifier(SDUIAnimatedOpacity(opacity: active?.opacity, animation: animation))
+            .modifier(SDUIMiddleStyleChain(active: active))
+            // Transforms applied last — after frame/background/overlay resolve —
+            // so scale/rotation/offset move the fully-composed element.
+            .modifier(SDUIAnimatedTransforms(active: active, style: style, animation: animation))
+            .modifier(SDUITrailingModifiers(active: active))
+    }
+}
+
+/// Opacity, animated on a state change only when the element declares `stateStyles`; otherwise it
+/// inherits whatever transaction a parent runs, as before.
+@available(iOS 17.0, *)
+struct SDUIAnimatedOpacity: ViewModifier {
+    let opacity: CGFloat?
+    let animation: Animation?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let animation {
+            content.animation(animation) { $0.opacity(Double(opacity ?? 1)) }
+        } else {
+            content.modifier(SDUIOpacityModifier(opacity: opacity))
+        }
+    }
+}
+
+/// Scale, rotation, rotation3D and offset, scoped the same way.
+@available(iOS 17.0, *)
+struct SDUIAnimatedTransforms: ViewModifier {
+    let active: SDUIStyle?
+    let style: SDUIStyle?
+    let animation: Animation?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let animation {
+            content.animation(animation) { transforms($0) }
+        } else {
+            transforms(content)
+        }
+    }
+
+    /// Identity values, not optional branches: a state that adds a scale animates from 1 instead of
+    /// swapping the subtree (P2-4).
+    private func transforms<V: View>(_ view: V) -> some View {
+        view
+            .scaleEffect(active?.scale ?? 1)
+            .rotationEffect(.degrees(active?.rotation ?? 0))
+            .modifier(SDUIRotation3DGate(style: style, rotation: active?.rotation3D))
+            .offset(x: active?.offset?.x ?? 0, y: active?.offset?.y ?? 0)
+    }
+}
+
+/// The style steps before opacity, shared by main's path and the Phase 0 path so a new key can't drift
+/// between them (N-i7). The same modifiers in the same order as before; only the grouping is new.
+@available(iOS 17.0, *)
+struct SDUILeadingStyleChain: ViewModifier {
+    let active: SDUIStyle?
+    /// The parent's factor, read by the style modifier (this chain sets the children's).
+    let verticalSpacing: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            // Space inside a fixed height frees nothing, so the children keep their authored spacing. Always set,
+            // so the structure is the same at every factor and a rotation never rebuilds the subtree.
+            .environment(\.sduiVerticalSpacing, SDUIVerticalSpacing.childScale(active, factor: verticalSpacing))
             .modifier(SDUIContainerRelativeFrameModifier(config: active?.containerRelativeFrame))
             .modifier(SDUIRelativeFrameModifier(width: active?.relativeWidth, height: active?.relativeHeight))
             .modifier(SDUISafeAreaPaddingModifier(config: active?.safeAreaPadding))
-            .modifier(SDUIPaddingModifier(padding: active?.padding))
+            .modifier(SDUIPaddingModifier(
+                padding: active?.padding,
+                verticalScale: SDUIVerticalSpacing.paddingScale(active, factor: verticalSpacing)
+            ))
             .modifier(SDUIFrameModifier(frame: active?.frame))
             .modifier(SDUIFixedSizeModifier(fixedSize: active?.fixedSize))
+            // Over the laid-out frame, inside the element's clip and corner.
+            .modifier(SDUIElementAnimationModifier(spec: active?.animation, persistKey: active?.persistKey?.value))
             .modifier(SDUIClippedModifier(clipped: active?.clipped))
             // Fill + corner-radius clip + shadow composed together so the drop
             // shadow is cast by the filled rounded SHAPE (behind the content,
@@ -96,17 +210,32 @@ struct SDUIStyleModifier: ViewModifier {
             .modifier(SDUIBorderModifier(width: active?.borderWidth, color: active?.borderColor, cornerRadius: active?.cornerRadius))
             .modifier(SDUIGradientBorderModifier(border: active?.gradientBorder, fallbackCornerRadius: active?.cornerRadius))
             .modifier(SDUIInnerShadowModifier(innerShadow: active?.innerShadow, cornerRadius: active?.resolvedCornerRadius ?? 0))
-            .modifier(SDUIOpacityModifier(opacity: active?.opacity))
+    }
+}
+
+/// The style steps between opacity and the transforms, shared the same way.
+@available(iOS 17.0, *)
+struct SDUIMiddleStyleChain: ViewModifier {
+    let active: SDUIStyle?
+
+    func body(content: Content) -> some View {
+        content
             .modifier(SDUIClipShapeModifier(clipShape: active?.clipShape))
             .modifier(SDUISafeAreaModifier(ignoresSafeArea: active?.ignoresSafeArea))
             .modifier(SDUILayoutPriorityModifier(priority: active?.layoutPriority))
-            // Transforms applied last — after frame/background/overlay resolve —
-            // so scale/rotation/offset move the fully-composed element.
-            .modifier(SDUIScaleModifier(scale: active?.scale))
-            .modifier(SDUIRotationModifier(degrees: active?.rotation))
-            .modifier(SDUIOffsetModifier(offset: active?.offset))
-            // Trigger vocabulary; each is a no-op when its key is absent.
-            .modifier(SDUILoopModifier(loop: active?.loop))
+    }
+}
+
+/// The modifiers that follow the transforms.
+@available(iOS 17.0, *)
+struct SDUITrailingModifiers: ViewModifier {
+    let active: SDUIStyle?
+
+    func body(content: Content) -> some View {
+        content
+            // Motion and trigger vocabulary; each is a no-op when its key is absent.
+            .modifier(SDUIMotionModifier(enter: active?.enter, loop: active?.loop, exit: active?.exit, persistKey: active?.persistKey?.value))
+            .modifier(SDUIAfterModifier(after: active?.after))
             .modifier(SDUILayoutDirectionModifier(direction: active?.layoutDirection))
             .modifier(SDUIAccessibilityHiddenModifier(hidden: active?.accessibilityHidden))
             // Scroll-driven transforms wrap the composed element so they
@@ -116,11 +245,29 @@ struct SDUIStyleModifier: ViewModifier {
     }
 }
 
+/// `rotation3D` only on an element whose style mentions it anywhere (base or any state), so identity is
+/// stable within that element and every other element pays nothing (P1-7).
+@available(iOS 17.0, *)
+struct SDUIRotation3DGate: ViewModifier {
+    let style: SDUIStyle?
+    let rotation: SDUIRotation3D?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let style, style.usesRotation3D {
+            content.modifier(SDUIRotation3DModifier(rotation: rotation))
+        } else {
+            content
+        }
+    }
+}
+
 @available(iOS 17.0, *)
 struct SDUIPaddingModifier: ViewModifier {
     let padding: SDUIPadding?
+    var verticalScale: CGFloat = 1
     func body(content: Content) -> some View {
-        content.padding(padding?.edgeInsets ?? EdgeInsets())
+        content.padding(SDUIVerticalSpacing.scaled(padding?.edgeInsets ?? EdgeInsets(), vertical: verticalScale))
     }
 }
 
@@ -183,6 +330,33 @@ struct SDUICapFrameLayout: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+/// Keeps a fill image's overflow out of layout: a flexible frame reports a wider child's own width,
+/// so a wide picture under `maxWidth: infinity` widened its whole column past the screen.
+@available(iOS 17.0, *)
+struct SDUIFillImageBound: ViewModifier {
+    let active: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if active { SDUIProposalBoundLayout { content } } else { content }
+    }
+}
+
+/// Takes the child's size, but no more than offered on a bounded axis; the child stays centred at its own size, as a fixed frame centres it.
+@available(iOS 17.0, *)
+struct SDUIProposalBoundLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let size = child.sizeThatFits(proposal)
+        return CGSize(width: proposal.width.map { min($0, size.width) } ?? size.width,
+                      height: proposal.height.map { min($0, size.height) } ?? size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: ProposedViewSize(bounds.size))
     }
 }
 
@@ -432,14 +606,27 @@ struct SDUISafeAreaModifier: ViewModifier {
 @available(iOS 17.0, *)
 struct SDUISafeAreaPaddingModifier: ViewModifier {
     let config: SDUISafeAreaPadding?
+    @Environment(\.sduiSafeAreaOverride) private var override
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if let config = config, !config.edges.isEmpty {
-            content.safeAreaPadding(config.edges)
+            // A landscape column gives its own safe area, in scaled points. One structure, so a rotation keeps the tree.
+            content
+                .safeAreaPadding(override == nil ? config.edges : [])
+                .padding(override.map { Self.insets($0, on: config.edges) } ?? EdgeInsets())
         } else {
             content
         }
+    }
+
+    static func insets(_ insets: EdgeInsets, on edges: Edge.Set) -> EdgeInsets {
+        EdgeInsets(
+            top: edges.contains(.top) ? insets.top : 0,
+            leading: edges.contains(.leading) ? insets.leading : 0,
+            bottom: edges.contains(.bottom) ? insets.bottom : 0,
+            trailing: edges.contains(.trailing) ? insets.trailing : 0
+        )
     }
 }
 

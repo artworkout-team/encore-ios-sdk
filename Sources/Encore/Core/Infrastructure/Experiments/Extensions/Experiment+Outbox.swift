@@ -10,7 +10,7 @@ extension OutboxJob {
     /// Create an outbox job for experiment exposure tracking.
     /// `distinctId` is the resolved user id (never `appAccountId`), so exposure
     /// lands in the same namespace as the rest of the funnel; `appAccountId`
-    /// still ships as its own property whenever it has resolved.
+    /// still ships as its own property when linking is on and it has resolved.
     static func experimentExposure(
         distinctId: String,
         appAccountId: String?,
@@ -37,6 +37,7 @@ extension OutboxJob {
         if let appAccountId { properties["app_account_id"] = appAccountId }
         if let variantId { properties["variant_id"] = variantId }
         if let placementId { properties["placement_id"] = placementId }
+        properties.merge(WrapperIdentity.fields) { own, _ in own }
 
         let body = DTO.Analytics.IngestEvent(
             event_id: eventId,

@@ -55,6 +55,18 @@ public final class EncoreClaim: ObservableObject {
 
     @Published public private(set) var state: State = .hidden
 
+    /// Whether to show your entry point: true only when the last check found at least one offer for
+    /// this user. False while ``state`` is hidden, so also before the first check and after a failure.
+    public var hasOffers: Bool { Self.hasOffers(state) }
+
+    /// ``hasOffers`` as it changes, for UIKit and Combine. Emits the current value first; inside the
+    /// sink use the value it passes, because ``hasOffers`` still reads the old state there.
+    public var hasOffersPublisher: AnyPublisher<Bool, Never> {
+        $state.map(Self.hasOffers).removeDuplicates().eraseToAnyPublisher()
+    }
+
+    static func hasOffers(_ state: State) -> Bool { state != .hidden }
+
     /// Called once per sheet a tap opens, after it closes, with what `show()` returns.
     public var onResult: ((PresentationResult) -> Void)?
 
@@ -65,6 +77,39 @@ public final class EncoreClaim: ObservableObject {
             gifts.publisherReward = publisherReward
             reminder?.publisherReward = publisherReward
         }
+    }
+
+    /// Why your app shows the claim now; set it with ``moment(_:)``.
+    public private(set) var moment: Moment? {
+        didSet {
+            gifts.setMoment(moment)
+            reminder?.setMoment(moment)
+        }
+    }
+
+    /// Sets why your app shows the claim now, such as `.streak(3)`.
+    /// It goes on the show event and on the next search this placement makes; while the launch list is fresh, that list still backs the sheet.
+    @discardableResult
+    public func moment(_ moment: Moment?) -> EncoreClaim {
+        if self.moment != moment { self.moment = moment }
+        return self
+    }
+
+    /// The headline of every sheet a tap opens, as `placement(_:).headline(_:)`; nil or blank keeps the
+    /// sheet's own. Plain text, at most 120 UTF-16 units, no line breaks.
+    public var sheetHeadline: String? {
+        didSet { applySheetText() }
+    }
+
+    /// The subheadline of every sheet a tap opens; as ``sheetHeadline``.
+    public var sheetSubheadline: String? {
+        didSet { applySheetText() }
+    }
+
+    private func applySheetText() {
+        let text = TriggerSheetText(headline: sheetHeadline, subheadline: sheetSubheadline)
+        gifts.sheetText = text
+        reminder?.sheetText = text
     }
 
     let placement: String
@@ -80,10 +125,16 @@ public final class EncoreClaim: ObservableObject {
     /// Shared by the hosts' plug-ins, so ids and `autoOpen` change in place.
     private let box: CustomClaimRulesBox
     /// One gifts button state (its once-per-mount pop) for the handle's life, across host rebuilds.
-    private let giftsTrigger: GiftsButtonTrigger
-    private let environment: Environment
+    let giftsTrigger: GiftsButtonTrigger
+    let environment: Environment
+    /// The host behind the last ``present()``, kept while its look is up.
+    var presenter: TriggerPresenting?
+    /// A ``present()`` is in flight.
+    var presenting = false
     /// The rules were asked for this identity (once the view first showed).
     private var rulesAsked = false
+    /// How many times `isEnabled` went off, so a rules read in flight across a turn-off knows it may have been refused.
+    private var turnOffs = 0
 
     /// The hosts' subscriptions, replaced when the rules rebuild them.
     private var hostCancellables = Set<AnyCancellable>()
@@ -104,7 +155,8 @@ public final class EncoreClaim: ObservableObject {
         self.box = box
         let giftsTrigger = GiftsButtonTrigger(environment: GiftsButtonEnvironment(
             sheet: environment.sheet, sheetBusy: environment.sheetBusy, isActive: environment.isActive, storage: environment.storage,
-            calendar: environment.calendar, claimLog: environment.claimLog
+            calendar: environment.calendar, claimLog: environment.claimLog, confirmCompletions: environment.confirmCompletions,
+            tallyOwner: environment.tallyOwner
         ))
         self.giftsTrigger = giftsTrigger
         (gifts, reminder, slot) = Self.hosts(
@@ -164,6 +216,9 @@ public final class EncoreClaim: ObservableObject {
             )
             gifts.publisherReward = publisherReward
             reminder?.publisherReward = publisherReward
+            gifts.setMoment(moment)
+            reminder?.setMoment(moment)
+            applySheetText()
             wireHosts()
             for host in hosts { host.visibilityChanged(fraction >= 0.5) }
         }
@@ -177,6 +232,7 @@ public final class EncoreClaim: ObservableObject {
         // Before configure() there is no one to ask for: asked once configure runs.
         guard !rulesAsked, fraction > 0, let identity = deps.identity(), deps.client() != nil else { return }
         rulesAsked = true
+        let turnOffs = turnOffs
         Task { [weak self] in
             guard let self else { return }
             let rules = await CustomClaimRulesLoader.load(
@@ -184,7 +240,15 @@ public final class EncoreClaim: ObservableObject {
                 client: deps.client(), identity: identity, sdkVersion: deps.sdkVersion, cache: deps.cache
             )
             // A user change meanwhile: these rules are the previous user's. Nothing read: keep today's.
-            guard let rules, deps.identity() == identity, rulesAsked else { return }
+            guard let rules, deps.identity() == identity, rulesAsked else {
+                // Turned off while it was in flight: the read may have been refused, and with an off then on it answers
+                // with the identity back, and a turn-on's ask shares this same refused fetch. Ask again (now, or once on).
+                if deps.identity() == nil || self.turnOffs != turnOffs {
+                    self.rulesAsked = false
+                    self.askForRulesIfNeeded()
+                }
+                return
+            }
             apply(rules)
         }
     }
@@ -200,9 +264,11 @@ public final class EncoreClaim: ObservableObject {
     }
 
     /// Opens the reward sheet for this placement and returns once it closes. One tap at a time;
-    /// while ``state`` is hidden it does nothing and returns `.notPresented(.noOffers)`.
+    /// while ``state`` is hidden it does nothing and returns `.notPresented(.noOffers)`, and while
+    /// `Encore.shared.isEnabled` is false, `.notPresented(.disabled)`.
     @discardableResult
     public func tap(target: Target = .button) async -> PresentationResult {
+        guard Encore.shared.isEnabled else { return .notPresented(.disabled) }
         guard !tapping else { return .notPresented(.alreadyPresenting) }
         let result: PresentationResult?
         switch state {
@@ -285,7 +351,7 @@ public final class EncoreClaim: ObservableObject {
         let center = NotificationCenter.default
         let main = { (name: Notification.Name, action: @escaping @MainActor (EncoreClaim) -> Void) in
             center.publisher(for: name)
-                .sink { [weak self] _ in MainActor.assumeIsolated { self.map(action) } }
+                .sink { [weak self] _ in MainDelivery.run { self.map(action) } }
                 .store(in: &self.cancellables)
         }
         main(UIApplication.willEnterForegroundNotification) { $0.reload() }
@@ -300,11 +366,22 @@ public final class EncoreClaim: ObservableObject {
         // gate again here (no /config). The slot already does this for showReminder.
         main(.encoreClaimLogDidChange) { claim in if claim.slot == nil { claim.reload() } }
         main(.encoreOfferTargetingDidChange) { $0.heldOffersChanged() }
-        main(.encoreTriggerHeldOffersChanged) { $0.heldOffersChanged() }
+        main(.encoreTriggerHeldOffersChanged) { claim in
+            // Turned off (no identity now): a rules read in flight may be refused, see askForRulesIfNeeded.
+            if claim.environment.gifts.identity() == nil {
+                claim.turnOffs &+= 1
+                // Its presented look is in no slot's routing: it goes (or answers) here.
+                claim.presenter?.turnedOff()
+            }
+            claim.heldOffersChanged()
+            // `isEnabled` turned on posts this too: a view seen while off (no identity then) asks for its rules now.
+            claim.askForRulesIfNeeded()
+        }
         main(.encoreIdentityDidChange) { claim in
             // The rules are per user: today's until the new user's read answers.
             claim.rulesAsked = false
             for host in claim.hosts { host.userChanged() }
+            claim.presenter?.userChanged()
             if claim.rules != .defaults { claim.apply(.defaults) } else { claim.reload() }
             claim.askForRulesIfNeeded()
         }
@@ -447,18 +524,37 @@ extension Encore {
     ///   - useCase: The sheet it opens. Churn stays hidden for now.
     ///   - autoOpen: `.off` forbids opening the sheet by itself; nil (the default) lets Encore decide.
     ///   - publisherReward: Your prize on the sheet it opens; also settable later.
+    ///   - sheetHeadline: The headline of the sheet it opens; also settable later.
+    ///   - sheetSubheadline: The subheadline of the sheet it opens; also settable later.
     ///   - onResult: Called once per sheet it opens, after it closes; also settable later.
     public static func claim(
         placement: String,
         useCase: UseCase = .rewardUsers,
         autoOpen: AutoOpen? = nil,
         publisherReward: PublisherReward? = nil,
+        sheetHeadline: String? = nil,
+        sheetSubheadline: String? = nil,
         onResult: ((PresentationResult) -> Void)? = nil
     ) -> EncoreClaim {
         let claim = EncoreClaim(placement: placement, useCase: useCase, autoOpen: autoOpen, environment: .live)
         claim.publisherReward = publisherReward
+        claim.sheetHeadline = sheetHeadline
+        claim.sheetSubheadline = sheetSubheadline
         claim.onResult = onResult
         return claim
+    }
+
+    /// The 2.4 signature, kept so binaries built against it still link (library evolution).
+    @_documentation(visibility: internal)
+    public static func claim(
+        placement: String,
+        useCase: UseCase,
+        autoOpen: AutoOpen?,
+        publisherReward: PublisherReward?,
+        onResult: ((PresentationResult) -> Void)?
+    ) -> EncoreClaim {
+        claim(placement: placement, useCase: useCase, autoOpen: autoOpen, publisherReward: publisherReward,
+              sheetHeadline: nil, sheetSubheadline: nil, onResult: onResult)
     }
 }
 
@@ -483,8 +579,15 @@ extension EncoreClaim {
         var calendar: Calendar
         /// The current user's claim log, for `afterComplete`.
         var claimLog: @MainActor () -> (log: ClaimLog, userId: String)? = { nil }
+        /// Asks the server about claims a Yes ended before `afterComplete` reads the log.
+        var confirmCompletions: @MainActor () async -> Void = {}
+        /// The user whose Gifts Button tally the handle's presented looks count and send; nil sends none.
+        var tallyOwner: @MainActor () -> GiftsButtonTally.Owner? = { nil }
         var gifts: TriggerHostModel<CustomGiftsTrigger>.Dependencies
         var reminder: TriggerHostModel<CustomReminderTrigger>.Dependencies
+        /// The hosts behind ``EncoreClaim/present()``; nil is live.
+        var presentedGifts: TriggerHostModel<GiftsButtonTrigger>.Dependencies? = nil
+        var presentedReminder: TriggerHostModel<ClaimReminderTrigger>.Dependencies? = nil
 
         @MainActor
         static var live: Self {
@@ -499,6 +602,8 @@ extension EncoreClaim {
                 storage: UserDefaultsStore(),
                 calendar: .autoupdatingCurrent,
                 claimLog: { Encore.shared.services.map { (ClaimLog.shared, $0.user.currentUserId) } },
+                confirmCompletions: ClaimStatusCheck.confirmLive,
+                tallyOwner: { Encore.shared.services.map { GiftsButtonTally.Owner(userId: $0.user.currentUserId, anonymous: !$0.user.isIdentified) } },
                 gifts: .live,
                 reminder: .live
             )

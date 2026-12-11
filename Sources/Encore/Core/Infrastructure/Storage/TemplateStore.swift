@@ -1,18 +1,12 @@
-// Sources/Encore/Core/Infrastructure/Storage/TemplateStore.swift
-//
-// File-based storage for resolved templates, one file per use case. The
-// variant identity and its template travel as an atomic pair on purpose: a
-// persisted config that claims variant X but cannot render X is the
-// half-state this store exists to prevent.
+// File-based storage for resolved templates, one file per use case. The variant and its template
+// travel as an atomic pair, so a config never claims a variant it cannot render.
 
 import Foundation
 
 // MARK: - Stored Template
 
-/// One use case's last-known-good (variant, raw wire template, own values),
-/// written and read as one unit. `userId`, `language` and `deviceLocale` are
-/// the match key; `locale` is kept, never matched. Schema and rules:
-/// docs/architecture/localization.md.
+/// One use case's last-known-good variant, raw template and values, written and read as one unit.
+/// `userId`, `language` and `deviceLocale` are the match key; rules in docs/architecture/localization.md.
 internal struct StoredTemplate: Codable, Sendable, Equatable {
     let useCase: String
     let variantId: String?
@@ -28,6 +22,8 @@ internal struct StoredTemplate: Codable, Sendable, Equatable {
     let language: String?
     let deviceLocale: String?
     let locale: String?
+    /// The 3D variant's served default (`ui.fallback`), encoded. Nil in files written before scenes.
+    let fallbackData: Data?
 
     init(
         useCase: UseCase,
@@ -40,7 +36,8 @@ internal struct StoredTemplate: Codable, Sendable, Equatable {
         userId: String,
         language: String?,
         deviceLocale: String? = nil,
-        locale: String? = nil
+        locale: String? = nil,
+        sceneFallback: SceneFallbackVariant? = nil
     ) {
         self.useCase = useCase.rawValue
         self.variantId = variantId
@@ -53,6 +50,12 @@ internal struct StoredTemplate: Codable, Sendable, Equatable {
         self.language = language
         self.deviceLocale = deviceLocale
         self.locale = locale
+        self.fallbackData = sceneFallback.flatMap { try? JSONEncoder().encode($0) }
+    }
+
+    /// The stored default, or nil when there is none or it no longer reads (the template itself still loads).
+    var sceneFallback: SceneFallbackVariant? {
+        fallbackData.flatMap { try? JSONDecoder().decode(SceneFallbackVariant.self, from: $0) }
     }
 
     /// Whether this template was resolved for this identity. A mismatch means
@@ -64,10 +67,8 @@ internal struct StoredTemplate: Codable, Sendable, Equatable {
 
 // MARK: - Stored Template Store
 
-/// File-per-use-case storage under an env-scoped directory.
-/// - Serial queue for reads and writes (mirrors `OutboxStorage`)
-/// - Temp file + atomic rename, so a killed process leaves no torn file
-/// - Injectable directory so tests never touch Application Support
+/// File-per-use-case storage under an env-scoped directory, on one serial queue. Temp file plus
+/// atomic rename, so a killed process leaves no torn file.
 internal final class TemplateStore: @unchecked Sendable {
 
     // MARK: - Properties
@@ -98,7 +99,7 @@ internal final class TemplateStore: @unchecked Sendable {
         if let directory {
             self.directory = directory
         } else {
-            let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            let appSupport = StorageLocation.current.applicationSupport
             self.directory = (appSupport ?? URL(fileURLWithPath: NSTemporaryDirectory()))
                 .appendingPathComponent("com.encore.sdk/config", isDirectory: true)
         }
@@ -127,7 +128,7 @@ internal final class TemplateStore: @unchecked Sendable {
                 return true
             } catch {
                 try? fileManager.removeItem(at: temp)
-                Logger.error(.transport(.persistence(error)), context: .configuration)
+                PersistenceFailureReporter.report(error, context: .configuration, source: "TemplateStore")
                 return false
             }
         }

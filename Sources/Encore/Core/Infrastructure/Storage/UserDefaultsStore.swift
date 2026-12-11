@@ -14,7 +14,7 @@ internal struct UserDefaultsStore: KeyValueStore, @unchecked Sendable {
     private let decoder: JSONDecoder
     
     init(
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = StorageLocation.current.defaults,
         encoder: JSONEncoder = JSONEncoder(),
         decoder: JSONDecoder = JSONDecoder()
     ) {

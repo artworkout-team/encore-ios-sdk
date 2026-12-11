@@ -5,11 +5,15 @@
 //  Runtime context for Server-Driven UI - state management, data binding, analytics
 //
 
+import Combine
 import SwiftUI
 
 // MARK: - Context for Dynamic Data
 
 class SDUIContext: ObservableObject {
+    /// Declared, so the default getter never reflects over this class's fields.
+    let objectWillChange = ObservableObjectPublisher()
+
     /// Offers in DISPLAY order. Starts as the backend-returned order; if the
     /// config specifies `offerDisplayOrder`, `initializeFromConfig` reorders
     /// this list (see `applyOfferDisplayOrder`). All downstream logic — forEach
@@ -19,14 +23,28 @@ class SDUIContext: ObservableObject {
     /// carry the actual `Offer` object, so reordering never changes which
     /// underlying offer is claimed.
     ///
-    /// `@Published` because `promoteOffer` reorders it AT RUNTIME, after the
+    /// Published because `promoteOffer` reorders it AT RUNTIME, after the
     /// first render. Before the promote existed this list only ever changed
     /// inside `initializeFromConfig`, which runs before anything is on screen,
     /// so nothing had to observe it.
-    @Published private(set) var offers: [Offer]
-    @Published var currentIndex: Int?
+    @DirectPublished private(set) var offers: [Offer] {
+        didSet { writeOffersCount() }
+    }
+    @DirectPublished var currentIndex: Int?
     let offerContext: OfferContext
     var onAction: (SDUIAction, Offer?) -> Void
+    /// `embedded` in offer rows, stamped on button taps, and no value or state event is sent; nil in the sheet.
+    var surface: String?
+    /// Offer rows only: a row's `selectOffer` tap, after the selection is written (D-8).
+    var onOfferSelected: ((Offer) -> Void)?
+    /// A completion or timer's `close` or `claimOffer`, so the sheet knows no tap fired it. Nil: `onAction`.
+    var onFlowAction: ((SDUIAction, Offer?) -> Void)?
+    /// True while the host's last claim is still starting: a timer's claim then neither claims nor routes.
+    var isClaimInFlight: () -> Bool = { false }
+    /// A mounted scene failed and now holds its last frame (amendment 1, `stage: mounted`): the analytics reason.
+    var onSceneHeld: ((String, SceneModel) -> Void)?
+    /// A scene play ended (`sdk_scene_session`).
+    var onSceneSessionEnd: ((SceneSessionSummary) -> Void)?
     /// An offer became viewable. The offer travels by identity and the index is
     /// its DISPLAY position, so a variant using `offerDisplayOrder` cannot report
     /// one offer's impression against another offer's row.
@@ -37,13 +55,13 @@ class SDUIContext: ObservableObject {
     var onOfferVisible: ((Offer, Int, SDUIImpressionSource) -> Void)?
     
     // Generic state machine
-    @Published var currentState: String = "default"
-    @Published var values: [String: String] = [:]
+    @DirectPublished var currentState: String = "default"
+    @DirectPublished var values: [String: String] = [:]
 
     /// Per-offer rewordings of `values` (offer id → key → value), e.g. an offer's own
     /// prize for `publisherRewardTitle`; nil removes the key for that row. Applied only
     /// inside that offer's `forEach` row, and set only while the sheet shows the promise.
-    @Published var offerValues: [String: [String: String?]] = [:]
+    @DirectPublished var offerValues: [String: [String: String?]] = [:]
     
     // Text lookup maps from config (mapName -> valueKey -> text)
     var textMaps: [String: [String: String]] = [:]
@@ -55,21 +73,93 @@ class SDUIContext: ObservableObject {
     // State-specific actions (onEnter, etc.)
     var stateActions: [String: SDUIStateActions] = [:]
 
+    /// The variant opens offers in the external browser, the only place a timer may claim into.
+    private(set) var allowsTimedClaim = false
+    /// Every claim in the variant routes a claim that can't run to an `onFailureState`, so claims off don't lift a hold.
+    private(set) var routesClaimFailures = false
+
+    /// False while the current state says no system gesture may leave the sheet.
+    var isCurrentStateDismissible: Bool { stateActions[currentState]?.dismissible != false || isHeldWithoutClaim }
+
     /// When false, claimOffer buttons are disabled and grayed out
-    @Published var isClaimEnabled: Bool = true
+    @DirectPublished var isClaimEnabled: Bool = true
+
+    /// A claim on the current screen failed to start; cleared when the screen changes.
+    @DirectPublished private(set) var claimStartFailed = false
+
+    /// A held screen whose claim can't run lets the user leave, so it never traps them. The fallback for a variant
+    /// that doesn't route claim failures: claims off (unless it does), or a start that failed with nowhere to go.
+    var isHeldWithoutClaim: Bool {
+        stateActions[currentState]?.dismissible == false && ((!isClaimEnabled && !routesClaimFailures) || claimStartFailed)
+    }
+
+    /// A claim button that does nothing: claims are off and it has no `onFailureState` to go to instead.
+    func claimBlocked(_ action: SDUIAction) -> Bool {
+        action.type == .claimOffer && !isClaimEnabled && action.onFailureState == nil
+    }
+
+    /// A claim failed to start; it releases the hold only if the screen it started on (`onTransition`) still shows.
+    func claimDidNotStart(onTransition: Int? = nil) {
+        if onTransition == nil || onTransition == stateTransitionCount { claimStartFailed = true }
+    }
 
     /// A promised "Yes" is waiting for the server's answer. Until it settles only
     /// `close` runs, so no second claim or navigation can overtake the claim it answers.
-    @Published var isAwaitingAnswer = false
+    @DirectPublished var isAwaitingAnswer = false
+    /// Scenes on screen now; a full-screen sheet draws the SDK's own close while any is.
+    @DirectPublished private(set) var mountedScenes = 0
+
+    /// The 2D elements a mounted scene's `handOff`s fly cards into (§10): their frames and their held opacity.
+    let handOffTargets = SDUIHandOffTargets()
+
+    func sceneDidMount() { mountedScenes += 1 }
+    func sceneDidUnmount() { mountedScenes = max(0, mountedScenes - 1) }
+
+    /// Served `close` buttons on screen now; while any is, the SDK's scene close stays hidden.
+    @DirectPublished private(set) var servedCloses = 0
+
+    func servedCloseDidMount() { servedCloses += 1 }
+    func servedCloseDidUnmount() { servedCloses = max(0, servedCloses - 1) }
+
+    /// A swipe down from the top edge of a scene on a full-screen sheet: the sheet dismisses as a swipe would.
+    var onSceneExitSwipe: (() -> Void)?
+
+    /// A scene's exit swipe: closes the sheet unless the current state holds it.
+    func sceneExitSwipe() { systemDismiss { onSceneExitSwipe?() } }
+
+    /// Runs a gesture's close (scene swipe, landscape scrim tap) unless the current state holds the sheet.
+    func systemDismiss(_ close: () -> Void) {
+        guard isCurrentStateDismissible else { return }
+        close()
+    }
 
     // MARK: - Trigger mount (always empty in a sheet)
 
-    /// Host time keys (`start`, `deadline`) for countdown text and progress.
-    @Published var triggerTimes: [String: Date] = [:]
+    /// Host time keys (ClaimReminder's `start` and `deadline`, GiftsButton's `dayEnd`) for countdown text and progress.
+    @DirectPublished var triggerTimes: [String: Date] = [:]
     /// Host lists for `forEach` with `dataSource: hostList`.
-    @Published var hostLists: [String: [[String: String]]] = [:]
+    @DirectPublished var hostLists: [String: [[String: String]]] = [:]
+    /// The app's host progress (0...1) for `progress.value.host`; nil reads as 0.
+    @DirectPublished var hostProgress: Double?
     /// Offscreen or backgrounded: marquees hold where they are (loops read the environment flag). A tap does not pause.
-    @Published var motionPaused = false
+    @DirectPublished var motionPaused = false {
+        didSet { if motionPaused != oldValue { flowPausedChanged() } }
+    }
+    /// The sheet's root, for the branches a `setState` removes and adds (sheet motion, layer 3).
+    private(set) var rootElement: SDUIElement?
+    /// The variant's hosted fonts (amendment 5), for its scene card faces.
+    private(set) var assetFonts: SDUIAssetFonts = .empty
+    /// Every key this sheet selects an offer into, including custom `targetKey`s; a scene's emit may not write one.
+    private(set) var selectionKeys: Set<String> = []
+    /// The `setState` motion running now, nil when the screens are still.
+    @DirectPublished private(set) var stateTransition: SDUIStateTransition?
+    /// What elements with a `persistKey` keep across the two branches of a `setState`.
+    let persisted = SDUIPersistRegistry()
+    /// One sink per sheet, so the environment value stays the same object across renders.
+    private(set) lazy var flowActions = SDUIFlowActionSink(context: self)
+    private var transitionTimer: Task<Void, Never>?
+    /// Test seam: Reduce Motion, read when a `setState` decides on motion.
+    var reduceMotion: () -> Bool = { UIAccessibility.isReduceMotionEnabled }
     /// The clock ticking nodes align to. Replaceable in tests.
     var triggerClock: () -> Date = Date.init
 
@@ -119,6 +209,29 @@ class SDUIContext: ObservableObject {
         self.offerContext = offerContext
         self.strings = offerContext.strings
         self.onAction = onAction
+        writeOffersCount()
+    }
+
+    /// `offersCount` (every offer served to the variant, before any scene or category limit) and `offersCountPlural`, so a
+    /// text map can say "14 gifts inside". Kept in step with the list as it loads, reorders or drops an offer.
+    private func writeOffersCount() {
+        let count = String(offers.count)
+        if values["offersCount"] != count { values["offersCount"] = count }
+        let plural = Self.offersCountPlural(offers.count, servedLocale: offerContext.servedLocale)
+        if values["offersCountPlural"] != plural { values["offersCountPlural"] = plural }
+    }
+
+    /// The served copy's languages whose plural rule, for a whole count from 1 to 999,999, is exactly `one` for 1 and
+    /// `other` otherwise (CLDR). The same list on every platform.
+    static let offersCountPluralLanguages: Set<String> = ["en", "de", "nl", "sv", "da", "nb", "no", "fi", "it", "es", "ca", "pt", "fr"]
+
+    /// `one` or `other` in those languages; nil in any other (or with no served locale), so a text map keyed on it
+    /// misses and the copy without a number shows: never wrong grammar.
+    static func offersCountPlural(_ count: Int, servedLocale: String?) -> String? {
+        guard (1..<1_000_000).contains(count),
+              let language = servedLocale?.split(whereSeparator: { $0 == "-" || $0 == "_" }).first?.lowercased(),
+              offersCountPluralLanguages.contains(language) else { return nil }
+        return count == 1 ? "one" : "other"
     }
     
     /// Initialize state machine from config
@@ -126,12 +239,25 @@ class SDUIContext: ObservableObject {
     /// - Returns: The onEnter action for the initial state, if any
     @discardableResult
     func initializeFromConfig(_ config: SDUIConfig) -> SDUIAction? {
+        rootElement = config.root
+        assetFonts = config.assetFonts
+        var keys: Set<String> = []
+        config.root.collectSelectionKeys(into: &keys)
+        for onEnter in (config.stateActions ?? [:]).values.compactMap(\.onEnter)
+        where onEnter.type == .selectOffer || onEnter.type == .setOfferIndex {
+            keys.insert(onEnter.targetKey ?? "selectedOfferId")
+        }
+        selectionKeys = keys
+        // A screen change running from an earlier config ends: whatever comes back draws as it is.
+        endTransition()
+        persisted.clear()
         if let initialState = config.initialState {
             self.currentState = initialState
         }
         if let initialValues = config.initialValues {
             self.values = initialValues
         }
+        writeOffersCount()
         // Reorder the displayed offers per the variant BEFORE resolving
         // selection/centering, so `initialSelection` and `currentIndex` are
         // display-space indices over the reordered list.
@@ -161,6 +287,8 @@ class SDUIContext: ObservableObject {
             self.stateActions = stateActions
         }
         self.defaultDetents = config.presentationDetents
+        allowsTimedClaim = config.offerLinkPresentation?.resolved == .external
+        routesClaimFailures = config.everyClaimRoutesFailure
         self.stateEnteredAt = Date()
         
         // Return onEnter action for initial state if it exists
@@ -373,17 +501,16 @@ class SDUIContext: ObservableObject {
         return resolveTemplateText(text, row: row)
     }
     
-    /// Set the current state with analytics tracking
-    /// Transition to a new state
-    /// - Parameter newState: The state to transition to
-    /// - Returns: The onEnter action for the new state, if any
+    /// Moves to `newState` and tracks it; `transition` animates the screens that change. Returns its `onEnter`.
     @discardableResult
-    func setState(_ newState: String) -> SDUIAction? {
+    func setState(_ newState: String, transition spec: SDUIStateTransitionSpec? = nil) -> SDUIAction? {
         let previousState = currentState
+        startTransition(from: previousState, to: newState, spec: spec)
         let timeInPreviousState = Date().timeIntervalSince(stateEnteredAt) * 1000 // Convert to ms
         
         currentState = newState
         stateEnteredAt = Date()
+        claimStartFailed = false
         stateTransitionCount += 1
         
         // `SDUIStateTransitionEvent` is the canonical screen-view signal — it
@@ -560,7 +687,8 @@ class SDUIContext: ObservableObject {
     
     /// Track a state transition event
     private func trackStateTransition(from: String, to: String, timeInPreviousStateMs: Double) {
-        guard let presentationId = presentationId else { return }
+        // Offer rows send none: they would read as the sheet's own screens (decision 60c).
+        guard surface == nil, let presentationId = presentationId else { return }
         
         let event = SDUIStateTransitionEvent(
             variant: variantContext,
@@ -574,7 +702,8 @@ class SDUIContext: ObservableObject {
     
     /// Track a value set event
     private func trackValueSet(key: String, value: String) {
-        guard let presentationId = presentationId else { return }
+        // Offer rows send none: they would read as sheet selections (decision 60c).
+        guard surface == nil, let presentationId = presentationId else { return }
         
         let event = SDUIValueSetEvent(
             variant: variantContext,
@@ -585,19 +714,60 @@ class SDUIContext: ObservableObject {
         analyticsClient?.track(event)
     }
     
-    /// Track a button tap event
-    func trackButtonTap(actionType: SDUIActionType) {
+    /// Tracks a tap; `campaignId` and `categoryName` name the list item it sat in, since items share an elementId.
+    func trackButtonTap(actionType: SDUIActionType, elementId: String? = nil, campaignId: String? = nil, categoryName: String? = nil) {
         guard let presentationId = presentationId else { return }
         
         let event = SDUIButtonTappedEvent(
             variant: variantContext,
             actionType: actionType.rawValue,
             presentationId: presentationId,
-            currentState: currentState
+            currentState: currentState,
+            elementId: elementId,
+            campaignId: campaignId,
+            categoryName: categoryName,
+            surface: surface
         )
         analyticsClient?.track(event)
     }
     
+    // MARK: - Scroll Summary
+
+    private var pendingSettles: [SDUIScrollSettle] = []
+    private var settlesTruncated = false
+    private var cardFramesByScrollView: [String: SDUIOfferCardFrames] = [:]
+
+    /// Where the offer cards of the carousel served as `scrollViewId` are laid out; kept for the sheet's life.
+    @MainActor
+    func offerCardFrames(in scrollViewId: String) -> SDUIOfferCardFrames {
+        if let frames = cardFramesByScrollView[scrollViewId] { return frames }
+        let frames = SDUIOfferCardFrames()
+        cardFramesByScrollView[scrollViewId] = frames
+        return frames
+    }
+
+    /// Keeps one user scroll settle for the next summary. Past the cap the oldest goes, because the newest show where the user left.
+    func recordScrollSettle(elementId: String, axis: SDUIScrollAxis, offsetPt: Double, campaignId: String?) {
+        guard let presentationId, let tMs = PresentationClock.elapsedMs(for: presentationId) else { return }
+        pendingSettles.append(SDUIScrollSettle(
+            elementId: elementId, axis: axis.rawValue, offsetPt: offsetPt, campaignId: campaignId, tMs: tMs
+        ))
+        if pendingSettles.count > SDUIScrollSummaryEvent.maxSettles {
+            pendingSettles.removeFirst()
+            settlesTruncated = true
+        }
+    }
+
+    /// Sends the settles kept since the last send, if any. Called on close and on background.
+    func flushScrollSummary() {
+        guard let presentationId, !pendingSettles.isEmpty else { return }
+        analyticsClient?.track(SDUIScrollSummaryEvent(
+            variant: variantContext, presentationId: presentationId, settles: pendingSettles, truncated: settlesTruncated
+        ))
+        pendingSettles = []
+        settlesTruncated = false
+    }
+
     /// Track a scroll event
     func trackScroll(axis: SDUIScrollAxis, position: Int) {
         guard let presentationId = presentationId else { return }
@@ -616,21 +786,122 @@ class SDUIContext: ObservableObject {
     /// The presentation's single resolved appearance; the sheet's environment reads this too.
     lazy var appearance: Appearance = Appearance(from: offerContext.uiValues, overrides: offerContext.appearance)
 
-    /// Resolves an optional `SDUIColor` against the current appearance and the
-    /// state-machine values dictionary (so `{"binding": "..."}` colors resolve).
-    /// Convenience wrapper for terse call sites:
-    /// `context.resolveColor(config.color) ?? fallback`.
-    ///
-    /// - Parameter extraValues: per-render overrides merged on top of `values`
-    ///   (e.g. row-scoped `offerDominantColor` / `selectedOfferDominantColor`).
+    /// Resolves `color` against the appearance and `values`, with `extraValues` (row-scoped dominant colours) on top.
     func resolveColor(_ color: SDUIColor?, extraValues: [String: String]? = nil) -> Color? {
-        guard let color else { return nil }
-        let merged: [String: String]
-        if let extraValues, !extraValues.isEmpty {
-            merged = values.merging(extraValues) { _, new in new }
-        } else {
-            merged = values
+        color?.resolved(in: appearance, values: mergedValues(extraValues))
+    }
+
+    /// `resolveColor` for a colour drawn as text, where a code accent reads on the background.
+    func resolveTextColor(_ color: SDUIColor?, extraValues: [String: String]? = nil) -> Color? {
+        color?.resolvedAsText(in: appearance, values: mergedValues(extraValues))
+    }
+
+    private func mergedValues(_ extraValues: [String: String]?) -> [String: String] {
+        guard let extraValues, !extraValues.isEmpty else { return values }
+        return values.merging(extraValues) { _, new in new }
+    }
+}
+
+
+// MARK: - Sheet motion between screens
+
+extension SDUIContext {
+    /// Starts the motion of a `setState`: a running one ends at its end poses first. Under Reduce Motion, or
+    /// with no transition, no exit and nothing kept, the screens change at once as before.
+    func startTransition(from: String, to: String, spec: SDUIStateTransitionSpec?) {
+        endTransition()
+        guard from != to, !reduceMotion(), let root = rootElement else { return }
+        let branches = root.changedBranches(from: from, to: to)
+        let kept = Set(branches.removed.flatMap(\.persistKeys)).intersection(branches.added.flatMap(\.persistKeys))
+        // The leaving branch draws in `from`, still the current state here, so its nested conditionals read that.
+        // Below iOS 17 no sheet draws, so only the state decides there.
+        var matches: (SDUICondition) -> Bool = { $0.stateResult(from) ?? true }
+        if #available(iOS 17.0, *) {
+            let evaluator = SDUIElementRenderer(element: .empty, context: self)
+            matches = { $0.stateResult(from) ?? evaluator.evaluateCondition($0) }
         }
-        return color.resolved(in: appearance, values: merged)
+        let longestExit = branches.removed.map { $0.longestExit(skipping: kept, matches: matches) }.max() ?? 0
+        guard spec != nil || longestExit > 0 || !kept.isEmpty else { return }
+        let transition = SDUIStateTransition(from: from, to: to, spec: spec, longestExit: longestExit, keptKeys: kept)
+        transition.setPaused(motionPaused, at: Date())
+        stateTransition = transition
+        scheduleTransitionTimer()
+    }
+
+    /// Wakes at the next milestone of the running transition, on the sheet's time.
+    private func scheduleTransitionTimer() {
+        transitionTimer?.cancel()
+        guard let transition = stateTransition, !motionPaused else { return }
+        let left = transition.nextMilestone - transition.elapsed(at: Date())
+        transitionTimer = Task { @MainActor [weak self] in
+            if left > 0 { try? await Task.sleep(nanoseconds: sduiSleepNanoseconds(left)) }
+            guard !Task.isCancelled, let self, self.stateTransition === transition else { return }
+            if !transition.leavingGone, transition.holdEnd < transition.end {
+                transition.markLeavingGone()
+                self.objectWillChange.send()
+                self.scheduleTransitionTimer()
+            } else {
+                self.stateTransition = nil
+            }
+        }
+    }
+
+    /// Ends a running screen change at its end poses.
+    private func endTransition() {
+        guard let running = stateTransition else { return }
+        running.finish()
+        transitionTimer?.cancel()
+        stateTransition = nil
+    }
+
+    private func flowPausedChanged() {
+        stateTransition?.setPaused(motionPaused, at: Date())
+        scheduleTransitionTimer()
+    }
+
+    /// Fires a completion's action: `setState`, `setValue` and `close` only.
+    func performTimedAction(_ action: SDUIAction) { performTimedAction(action, chain: 0, mayClaim: false) }
+
+    /// Fires an element's own `after`: a completion's actions, plus a claim into the external browser.
+    func performAfterAction(_ action: SDUIAction) { performTimedAction(action, chain: 0, mayClaim: true) }
+
+    /// A state a completion enters runs its `onEnter` under the same rule, so no chain reaches an action that needs a
+    /// tap; `chain` stops a loop of states.
+    private func performTimedAction(_ action: SDUIAction, chain: Int, mayClaim: Bool) {
+        guard allowsAction(action.type) else {
+            Logger.debug("[SDUI] \(action.type) from a completion ignored: a Yes is waiting for the server")
+            return
+        }
+        switch action.type {
+        case .setState:
+            guard let state = action.setState, let onEnter = setState(state, transition: action.transition), chain < 8 else { return }
+            performTimedAction(onEnter, chain: chain + 1, mayClaim: false)
+        case .setValue:
+            if let key = action.setValueKey, let value = action.setValueValue { setValue(key: key, value: value) }
+        case .close:
+            (onFlowAction ?? onAction)(action, nil)
+        case .claimOffer where mayClaim:
+            // The claim in flight owns the screen and its routes.
+            guard !isClaimInFlight() else {
+                Logger.debug("[SDUI] A timer's claim ignored: a claim is in flight")
+                return
+            }
+            guard allowsTimedClaim, isClaimEnabled else {
+                Logger.warn(.presentation, allowsTimedClaim
+                    ? "[SDUI] A timer's claim ignored: the host has claims switched off"
+                    : "[SDUI] A timer claims only into the external browser; claimOffer ignored")
+                // A refused claim goes where its variant says a failure goes; with nowhere, the hold lifts.
+                if let failure = action.onFailureState {
+                    performTimedAction(.setState(failure), chain: chain + 1, mayClaim: false)
+                } else if !allowsTimedClaim {
+                    claimDidNotStart()
+                }
+                return
+            }
+            incrementOffersClaimed()
+            (onFlowAction ?? onAction)(action, currentOffer)
+        default:
+            Logger.warn(.presentation, "[SDUI] A completion may only setState, setValue or close; \(action.type) ignored")
+        }
     }
 }

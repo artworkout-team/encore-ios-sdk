@@ -187,8 +187,31 @@ struct OfferPresentationSuccessEvent: AnalyticsEvent {
     let experimentId: String?
     let useCase: String
     let placementId: String?
+    let display: DisplayContext?
+    /// The serve this show reused, when it reused one (decision f).
+    let prefetchRequestId: String?
+    /// Which copy the headline used (decision g).
+    let headlineCopySource: String?
+    /// The show's own moment (R28), so a show on the launch list records why it opened.
+    /// No value: `moment_value` is user-level and only the serve path gates it for minors.
+    let momentEvent: String?
+    let momentLabel: String?
 
-    init(presentationId: String, offerCount: String, variantId: String? = nil, experimentId: String? = nil, useCase: UseCase = .reduceChurn, placementId: String? = nil) {
+    /// What a show records beside the serve it used.
+    struct ShowContext {
+        var prefetchRequestId: String?
+        var headlineCopySource: String?
+        var moment: Moment?
+    }
+
+    init(presentationId: String, offerCount: String, variantId: String? = nil, experimentId: String? = nil, useCase: UseCase = .reduceChurn, placementId: String? = nil, display: DisplayContext? = nil, show: ShowContext = ShowContext()) {
+        self.prefetchRequestId = show.prefetchRequestId
+        self.headlineCopySource = show.headlineCopySource
+        // The same moment the search sent: one dropped there is absent here too.
+        let moment = show.moment.flatMap { $0.isSendable ? $0 : nil }
+        self.momentEvent = moment?.event
+        self.momentLabel = moment?.label
+        self.display = display
         self.presentationId = presentationId
         self.offerCount = offerCount
         self.variantId = variantId
@@ -217,9 +240,22 @@ struct OfferPresentedEvent: OfferContextEvent {
     /// True when the offer's picture was in the image cache as the impression fired.
     /// Omitted when the offer has no picture.
     let imageCacheHit: Bool?
+    /// Wire `skin_id`: the portal skin the sheet drew with. Absent when none applied.
+    let skinId: String?
+    /// `scene` when a 3D scene's card face made the impression, `embedded` for offer rows; omitted for the 2D sheet (D17).
+    let surface: String?
+    /// Embedded rows only: `transparent` or `filled`, as drawn after the fallbacks.
+    let rowContainer: String?
+    /// Embedded rows only: `grid` or `carousel` for a grid block (D-13).
+    let blockLayout: String?
 
-    init(_ ctx: OfferAnalyticsContext, trigger: String, imageCacheHit: Bool?) {
+    init(_ ctx: OfferAnalyticsContext, trigger: String, imageCacheHit: Bool?, skinId: String? = nil, surface: String? = nil,
+         rowContainer: String? = nil, blockLayout: String? = nil) {
+        self.rowContainer = rowContainer
+        self.blockLayout = blockLayout
         self.imageCacheHit = imageCacheHit
+        self.skinId = skinId
+        self.surface = surface
         self.campaignId = ctx.campaignId
         self.creativeId = ctx.creativeId
         self.advertiserName = ctx.advertiserName
@@ -251,8 +287,11 @@ struct OfferClaimedEvent: OfferContextEvent {
     let experimentId: String?
     let useCase: String
     let placementId: String?
+    /// `embedded` when offer rows made the claim; omitted for the sheet.
+    let surface: String?
 
-    init(_ ctx: OfferAnalyticsContext, transactionId: String) {
+    init(_ ctx: OfferAnalyticsContext, transactionId: String, surface: String? = nil) {
+        self.surface = surface
         self.campaignId = ctx.campaignId
         self.creativeId = ctx.creativeId
         self.advertiserName = ctx.advertiserName
@@ -345,8 +384,11 @@ struct OfferClaimTappedEvent: OfferContextEvent {
     let variantId: String?
     let useCase: String
     let placementId: String?
+    /// `embedded` when offer rows took the tap; omitted for the sheet, as on web.
+    let surface: String?
 
-    init(_ ctx: OfferAnalyticsContext, transactionId: String) {
+    init(_ ctx: OfferAnalyticsContext, transactionId: String, surface: String? = nil) {
+        self.surface = surface
         self.campaignId = ctx.campaignId
         self.creativeId = ctx.creativeId
         self.advertiserName = ctx.advertiserName
@@ -378,8 +420,11 @@ struct OfferClaimReturnedEvent: OfferContextEvent {
     let variantId: String?
     let useCase: String
     let placementId: String?
+    /// Whole seconds from opening the advertiser to coming back; nil when the open time is unknown.
+    let secondsAway: Int?
 
-    init(_ ctx: OfferAnalyticsContext, transactionId: String?) {
+    init(_ ctx: OfferAnalyticsContext, transactionId: String?, secondsAway: Int?) {
+        self.secondsAway = secondsAway
         self.campaignId = ctx.campaignId
         self.creativeId = ctx.creativeId
         self.advertiserName = ctx.advertiserName
@@ -563,7 +608,7 @@ enum ClaimFailureReason: String {
     /// in-app browser opened it instead. Not terminal: webview events follow.
     case externalBrowserUnavailable = "external_browser_unavailable"
     /// The server refused the claim (409 `offerAlreadyCompleted`): this user already
-    /// completed or said they finished it. The offer is dropped, not retried.
+    /// completed it. The offer is dropped, not retried.
     case alreadyCompleted = "already_completed"
 }
 
@@ -607,6 +652,34 @@ struct OfferClaimFailedEvent: OfferContextEvent {
         self.variantId = ctx.variantId
         self.useCase = ctx.useCase.rawValue
         self.placementId = ctx.placementId
+    }
+}
+
+// MARK: - Embedded Offer Rows
+
+/// Embedded offer rows opened or closed (design section 5). Never an impression, a presentation or a dismissal.
+struct OfferRowsToggledEvent: AnalyticsEvent {
+    static let eventName = "sdk_offer_rows_toggled"
+
+    /// What opened or closed the rows: our header, the host's binding, or "See all" growing them in place.
+    enum Source: String { case header, host, seeAll = "see_all" }
+
+    /// True on open, false on close.
+    let expanded: Bool
+    /// A ``Source`` raw value.
+    let source: String
+    /// Absent before the first expand: the rows have no presentation until then.
+    let presentationId: String?
+    /// The mount's placement label, sanitized as every event's is; absent when blank.
+    let placementId: String?
+    /// Always `embedded`: only offer rows toggle.
+    let surface = "embedded"
+
+    init(expanded: Bool, source: Source, presentationId: String?, placementId: String?) {
+        self.expanded = expanded
+        self.source = source.rawValue
+        self.presentationId = presentationId
+        self.placementId = placementId
     }
 }
 

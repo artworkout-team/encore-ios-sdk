@@ -18,6 +18,14 @@ struct SDKInitializedEvent: AnalyticsEvent {
     let platform: String = "ios"
 }
 
+/// Once per user per UTC day, on configure, foreground or a new user (`DailyActiveHeartbeat`).
+/// `previous_day_launches`: only on the device's first event of the day; absent when unknown.
+struct DailyActiveEvent: AnalyticsEvent, Equatable {
+    static let eventName = "sdk_daily_active"
+
+    let previousDayLaunches: Int?
+}
+
 // MARK: - App Lifecycle Events
 
 /// Tracked when the app returns to foreground

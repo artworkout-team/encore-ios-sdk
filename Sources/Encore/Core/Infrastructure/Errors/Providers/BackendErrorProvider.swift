@@ -9,15 +9,8 @@ import Foundation
 import UIKit
 #endif
 
-/// Field limits, mirroring `ClientErrorReportSchema` in
-/// `backend/packages/core/src/infrastructure/errors/schema.ts`, which is the
-/// source of truth.
-///
-/// These are NOT cosmetic. The endpoint validates every field and **rejects the
-/// whole report on one violation**, and a 400 is not retried or re-routed, so an unbounded
-/// field does not truncate a report, it loses it. It also loses exactly the
-/// reports worth having: a deep stack from a release build is both the most
-/// likely to exceed a limit and the hardest to reproduce.
+/// The `.max()` of each field in the backend's `ClientErrorReportSchema`, in UTF-16 units as Zod counts them.
+/// One field over its limit makes the endpoint reject the whole report, and a 400 is not retried.
 internal enum ErrorReportLimits {
     static let errorType = 100
     static let message = 2000
@@ -29,20 +22,30 @@ internal enum ErrorReportLimits {
     static let osVersion = 50
     static let deviceModel = 100
     static let userId = 200
+    static let metadataValue = 500
 
     static let truncationMarker = "... [truncated]"
 }
 
 extension String {
-    /// Clips to `limit`, keeping the **start** of the value.
-    ///
-    /// For a stack trace the start is the frames nearest the throw, which is the
-    /// diagnostic half. The cut is marked so a reader does not take a clipped
-    /// trace for a shallow one.
+    /// Clips to `limit` UTF-16 units, keeping the start (for a stack trace, the frames nearest the throw).
+    /// Counted in UTF-16 because Zod's `.max()` is; a Character such as `\r\n` or an emoji is two or more.
     internal func bounded(_ limit: Int) -> String {
-        guard count > limit else { return self }
+        guard utf16.count > limit else { return self }
         let marker = ErrorReportLimits.truncationMarker
-        return String(prefix(limit - marker.count)) + marker
+        var kept = ""
+        var units = 0
+        for character in self {
+            units += character.utf16.count
+            if units > limit - marker.utf16.count { break }
+            kept.append(character)
+        }
+        return kept + marker
+    }
+
+    /// Nil for an empty or whitespace-only value, so the field falls back instead of failing `.min(1)`.
+    internal var nonBlank: String? {
+        trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self
     }
 }
 
@@ -92,7 +95,7 @@ internal struct BackendErrorProvider: ErrorProvider {
     
     // MARK: - ErrorProvider
     
-    func report(_ error: EncoreError, underlying: Error?, context: ErrorContext, location: String?, sdkVersion: String, userId: String?) {
+    func report(_ error: EncoreError, underlying: Error?, context: ErrorContext, location: String?, sdkVersion: String, userId: String?, details: ErrorReportDetails?) {
         // Captured here, at the report site, so the frames still describe the
         // failure rather than the detached Task below.
         let callStack = Thread.callStackSymbols
@@ -104,7 +107,8 @@ internal struct BackendErrorProvider: ErrorProvider {
             location: location,
             sdkVersion: sdkVersion,
             userId: userId,
-            callStack: callStack
+            callStack: callStack,
+            details: details
         )
         
         // Fire and forget. The work itself lives in `send` so a test can await
@@ -119,7 +123,8 @@ internal struct BackendErrorProvider: ErrorProvider {
                 context: context,
                 location: location,
                 sdkVersion: sdkVersion,
-                userId: userId
+                userId: userId,
+                details: details
             )
         }
     }
@@ -133,7 +138,8 @@ internal struct BackendErrorProvider: ErrorProvider {
         context: ErrorContext,
         location: String?,
         sdkVersion: String,
-        userId: String?
+        userId: String?,
+        details: ErrorReportDetails? = nil
     ) async {
         // A failed POST is worth reacting to only when it means our API is
         // UNREACHABLE. See `shouldFallBack`.
@@ -157,7 +163,8 @@ internal struct BackendErrorProvider: ErrorProvider {
                 context: context,
                 location: location,
                 sdkVersion: sdkVersion,
-                userId: userId
+                userId: userId,
+                details: details
             )
         }
     }
@@ -214,7 +221,8 @@ internal struct BackendErrorProvider: ErrorProvider {
         location: String?,
         sdkVersion: String,
         userId: String?,
-        callStack: [String]
+        callStack: [String],
+        details: ErrorReportDetails? = nil
     ) -> ErrorReportPayload {
         // Source location, then the underlying error, then the real frames.
         // The Sentry-direct path sent `Thread.callStackSymbols` as its
@@ -233,8 +241,8 @@ internal struct BackendErrorProvider: ErrorProvider {
             : stackComponents.joined(separator: "\n").bounded(ErrorReportLimits.stackTrace)
 
         return ErrorReportPayload(
-            errorType: error.typeIdentifier.bounded(ErrorReportLimits.errorType),
-            message: (error.errorDescription ?? "Unknown error").bounded(ErrorReportLimits.message),
+            errorType: (details?.errorType ?? error.typeIdentifier).bounded(ErrorReportLimits.errorType),
+            message: (details?.message?.nonBlank ?? error.errorDescription ?? "Unknown error").bounded(ErrorReportLimits.message),
             context: context.rawValue.bounded(ErrorReportLimits.context),
             stackTrace: stackTrace,
             underlyingError: underlying?.localizedDescription.bounded(ErrorReportLimits.underlyingError),
@@ -247,7 +255,7 @@ internal struct BackendErrorProvider: ErrorProvider {
             osVersion: osVersion.bounded(ErrorReportLimits.osVersion),
             deviceModel: deviceModel.bounded(ErrorReportLimits.deviceModel),
             userId: userId?.bounded(ErrorReportLimits.userId),
-            metadata: nil
+            metadata: details.flatMap { $0.metadata.isEmpty ? nil : $0.metadata.mapValues { $0.bounded(ErrorReportLimits.metadataValue) } }
         )
     }
 

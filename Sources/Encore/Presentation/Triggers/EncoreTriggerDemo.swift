@@ -9,7 +9,7 @@ extension ClaimReminderSources {
     static let debugStubPlacementKey = "encore.debug.trigger.stubClaimsPlacement"
 
     /// Stub claims when the demo set ``debugStubPlacementKey``, else nil.
-    static func debugStub(defaults: UserDefaults = .standard) -> ClaimReminderSource? {
+    static func debugStub(defaults: UserDefaults = StorageLocation.current.defaults) -> ClaimReminderSource? {
         guard let placement = defaults.string(forKey: debugStubPlacementKey), !placement.isEmpty else { return nil }
         return DebugStubClaimSource(placement: placement, useCase: .rewardUsers, count: 3)
     }
@@ -77,7 +77,7 @@ enum ClaimLogDebugCommands {
     private static var observer: CommandObserver?
 
     /// Watches only ``key`` (key-value observing), so no other UserDefaults write ever wakes it.
-    static func install(defaults: UserDefaults = .standard) {
+    static func install(defaults: UserDefaults = StorageLocation.current.defaults) {
         guard observer == nil else { return }
         observer = CommandObserver(defaults: defaults)
     }
@@ -189,7 +189,7 @@ enum TriggerDebugStrings {
     private static var observer: Watcher?
 
     /// The overrides for `placement`, as the demo passed it.
-    static func overrides(placement: String, defaults: UserDefaults = .standard) -> [String: String] {
+    static func overrides(placement: String, defaults: UserDefaults = StorageLocation.current.defaults) -> [String: String] {
         (defaults.dictionary(forKey: key)?[placement] as? [String: String]) ?? [:]
     }
 
@@ -198,7 +198,7 @@ enum TriggerDebugStrings {
         NotificationCenter.default.post(name: .encoreTriggerDebugStringsChanged, object: nil)
     }
 
-    static func install(defaults: UserDefaults = .standard) {
+    static func install(defaults: UserDefaults = StorageLocation.current.defaults) {
         guard observer == nil else { return }
         observer = Watcher(defaults: defaults)
     }

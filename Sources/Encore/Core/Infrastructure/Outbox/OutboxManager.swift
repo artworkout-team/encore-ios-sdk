@@ -48,8 +48,8 @@ internal final class OutboxManager: OutboxManaging, @unchecked Sendable {
             .olap: olapClient,
         ])
         
-        // Start processing any pending jobs from previous sessions
-        worker.start()
+        // Start processing any pending jobs from previous sessions; while the SDK is off they wait on disk.
+        if SDKSwitch.isOn { worker.start() }
         
         let pendingCount = storage.count
         if pendingCount > 0 {
@@ -67,7 +67,7 @@ internal final class OutboxManager: OutboxManaging, @unchecked Sendable {
     @discardableResult
     func enqueue(_ job: OutboxJob) -> Bool {
         let success = storage.enqueue(job)
-        if success {
+        if success, SDKSwitch.isOn {
             worker.processNow() // Trigger immediate processing attempt
         }
         return success
@@ -89,4 +89,20 @@ internal final class OutboxManager: OutboxManaging, @unchecked Sendable {
     func stop() {
         worker.stop()
     }
+
+    /// Whether the worker's loop is running (it polls every 5 s while on).
+    var isProcessing: Bool { worker.isProcessing }
+
+    /// Restarts the worker for jobs that waited while the SDK was off.
+    func resume() {
+        #if DEBUG
+        Self.resumeObserverForTesting?()
+        #endif
+        worker.start()
+    }
+
+    #if DEBUG
+    /// Sees each resume, so a test can tell a turn-on resumed the outbox from a job that happened to start it.
+    nonisolated(unsafe) static var resumeObserverForTesting: (() -> Void)?
+    #endif
 }

@@ -52,6 +52,16 @@ internal struct SDKStrings: Equatable, Sendable {
         case giftCategoryEveryday = "gift.categoryEveryday"
         // `${premiumTierName}` when the dashboard sets none
         case premiumTierName = "premiumTier.name"
+        // A presented trigger look's container: its ad label and its close button's label
+        case presentedAdLabel = "presented.adLabel"
+        case presentedClose = "presented.close"
+        /// Embedded offer rows' "See all" row; carries `${count}`, the number of offers.
+        case offerRowsSeeAll = "offerRows.seeAll"
+        /// The rows' dropdown header title when the host sets none.
+        case offerRowsTitle = "offerRows.title"
+        /// The header's accessibility value while the rows are open, and while they are closed.
+        case offerRowsExpanded = "offerRows.expanded"
+        case offerRowsCollapsed = "offerRows.collapsed"
 
         /// The literal that shipped before this seam existed.
         var english: String {
@@ -63,6 +73,10 @@ internal struct SDKStrings: Equatable, Sendable {
             case .verifyingTitle: "Verifying your completion..."
             case .verifyingSubtitle: "This usually takes a few seconds."
             case .holdToActivateHint: "Double tap and hold to activate"
+            case .offerRowsSeeAll: "See all (${count})"
+            case .offerRowsTitle: "Offers"
+            case .offerRowsExpanded: "Expanded"
+            case .offerRowsCollapsed: "Collapsed"
             case .modalClose: "Close modal"
             case .navBack: "Back"
             case .panelClose: "Close panel"
@@ -85,6 +99,8 @@ internal struct SDKStrings: Equatable, Sendable {
             case .giftCategoryMoney: "Money"
             case .giftCategoryEveryday: "Everyday"
             case .premiumTierName: "${appName} Premium"
+            case .presentedAdLabel: "Gifts from our partners"
+            case .presentedClose: "Close"
             }
         }
     }
@@ -97,6 +113,8 @@ internal struct SDKStrings: Equatable, Sendable {
         case periodMonth = "period.month", periodYear = "period.year"
         case unitNameDay = "unitName.day", unitNameWeek = "unitName.week"
         case unitNameMonth = "unitName.month", unitNameYear = "unitName.year"
+        /// The rows' dropdown header accessibility label; carries `${title}` and `${count}`.
+        case offerRowsHeaderLabel = "offerRows.headerLabel"
 
         static func duration(_ unit: IntroOfferPeriodUnit) -> PluralKey {
             switch unit {
@@ -152,6 +170,7 @@ internal struct SDKStrings: Equatable, Sendable {
             case .unitNameWeek: PluralForms(one: "week", other: "weeks")
             case .unitNameMonth: PluralForms(one: "month", other: "months")
             case .unitNameYear: PluralForms(one: "year", other: "years")
+            case .offerRowsHeaderLabel: PluralForms(one: "${title}, ${count} offer", other: "${title}, ${count} offers")
             }
         }
     }

@@ -82,6 +82,8 @@ internal struct ClaimReminderTrigger: TriggerPlugin {
     /// The current user's claim log, for a completion (`state=completed`). Nil: no completion step
     /// (EncoreClaim's reminder, whose app applies its own `afterComplete`).
     let claimLog: @MainActor () -> (log: ClaimLog, userId: String)?
+    /// Asks the server about claims a Yes ended before a completion is read; nothing for EncoreClaim's reminder.
+    let confirmCompletions: @MainActor () async -> Void
     let calendar: Calendar
     /// The window last served per placement: `claimOpen` asks only for a claim inside it.
     let windows: ReminderWindowStore
@@ -91,8 +93,10 @@ internal struct ClaimReminderTrigger: TriggerPlugin {
         stillOpen: @escaping @MainActor (_ transactionId: String) async -> Bool = { _ in true },
         claimLog: @escaping @MainActor () -> (log: ClaimLog, userId: String)? = { nil },
         calendar: Calendar = .autoupdatingCurrent,
-        windows: ReminderWindowStore? = nil
+        windows: ReminderWindowStore? = nil,
+        confirmCompletions: @escaping @MainActor () async -> Void = {}
     ) {
+        self.confirmCompletions = confirmCompletions
         self.windows = windows ?? .shared
         self.source = source
         self.sheet = sheet
@@ -105,7 +109,8 @@ internal struct ClaimReminderTrigger: TriggerPlugin {
         Self(source: { ClaimReminderSources.resolved }, sheet: .live, stillOpen: { id in
             guard let userId = Encore.shared.services?.user.currentUserId else { return true }
             return await ClaimStatusCheck.shared.stillOpen(id, log: .shared, userId: userId)
-        }, claimLog: { Encore.shared.services.map { (ClaimLog.shared, $0.user.currentUserId) } })
+        }, claimLog: { Encore.shared.services.map { (ClaimLog.shared, $0.user.currentUserId) } },
+        confirmCompletions: ClaimStatusCheck.confirmLive)
     }
 
     /// Reads the open claims, then runs the sheet gate. Shows only claims whose campaign the
@@ -117,12 +122,15 @@ internal struct ClaimReminderTrigger: TriggerPlugin {
     /// answer (hide by default, or the thanks look). No claim and no completion: nothing, no request.
     func prepare(_ context: TriggerPrepareContext) async -> TriggerGate<ClaimReminderContent> {
         guard let source = source() else { return .nothing }
+        // Alongside the open claims' check, not after it, so the look waits once.
+        let confirming = Task { await confirmCompletions() }
         let claims = await source.openClaims()
+        await confirming.value
         let claimable = ClaimReminderSelection.anyAvailable(in: claims, dismissed: context.dismissed, now: context.now)
         let completion = claimLog().flatMap { $0.log.thanksCompletion(userId: $0.userId, calendar: calendar, now: context.now) }
             .flatMap { context.dismissed.contains($0) ? nil : $0 }
         guard claimable || completion != nil else { return .nothing }
-        switch await sheet.eligibility(context.settings.useCase, context.placement) {
+        switch await sheet.eligibility(context.settings.useCase, context.placement, context: context.serveContext) {
         case .none:
             return .nothing
         case .sheetUnavailable:
@@ -185,13 +193,15 @@ internal struct ClaimReminderTrigger: TriggerPlugin {
             model: shown,
             height: (try? config.look.get())?.height ?? 0,
             maxWidth: (try? config.look.get())?.maxWidth,
+            aspectRatio: (try? config.look.get())?.aspectRatio.map { CGFloat($0) },
             contentKey: completion,
             eventFields: TriggerEventFields(layout: config.eventLayout, textSlots: text.drawn.isEmpty ? nil : text.drawn),
             dismissible: config.dismissible,
             refreshAt: midnight,
             regateAt: midnight,
             staleAt: content.offers.heldUntil,
-            unrenderable: { if case .failure(let failure) = config.look { return failure } else { return nil } }()
+            unrenderable: { if case .failure(let failure) = config.look { return failure } else { return nil } }(),
+            themes: TriggerThemes(primary: shown.theme, light: shown.lightTheme)
         )
     }
 
@@ -233,6 +243,7 @@ internal struct ClaimReminderTrigger: TriggerPlugin {
             model: shown,
             height: (try? config.look.get())?.height ?? 0,
             maxWidth: (try? config.look.get())?.maxWidth,
+            aspectRatio: (try? config.look.get())?.aspectRatio.map { CGFloat($0) },
             contentKey: claim.transactionId,
             eventFields: TriggerEventFields(
                 transactionId: claim.transactionId, campaignId: claim.campaignId, layout: config.eventLayout,
@@ -245,11 +256,16 @@ internal struct ClaimReminderTrigger: TriggerPlugin {
             // In GiftsButton's slot, × goes back to the gifts button: every claim on show now is hidden.
             dismissAlso: context.settings.options[TriggerRegistry.slotOption] == nil
                 ? []
-                : shown.claims.map(\.transactionId).filter { $0 != claim.transactionId }
+                : shown.claims.map(\.transactionId).filter { $0 != claim.transactionId },
+            themes: TriggerThemes(primary: shown.theme, light: shown.lightTheme)
         )
     }
 
     func opensSheet(_ model: ClaimReminderModel, target: String) -> Bool { true }
+
+    func presented(_ config: ClaimReminderConfig) -> TriggerPresented? {
+        (try? config.look.get())?.presented
+    }
 
     /// A look that fails the strict check.
     func unrenderable(_ config: ClaimReminderConfig, settings: TriggerMountSettings) -> TriggerUnrenderable? {
@@ -276,7 +292,7 @@ internal struct ClaimReminderTrigger: TriggerPlugin {
             let stamp = ThanksStamp()
             observer = NotificationCenter.default.addObserver(forName: .encoreSheetShowingDidChange, object: nil, queue: nil) { note in
                 guard note.userInfo?["presentationId"] as? String == presentationId else { return }
-                MainActor.assumeIsolated {
+                MainDelivery.run {
                     guard !stamp.done else { return }
                     stamp.done = true
                     log.markThanksTapped(userId: userId, calendar: calendar)
@@ -309,11 +325,11 @@ internal struct ClaimReminderTrigger: TriggerPlugin {
     func render(_ model: ClaimReminderModel, scope: TriggerRenderScope) -> some View {
         switch model {
         case .reminder(let shown):
-            if case .success(let look) = shown.config.look {
+            if #available(iOS 15.0, *), case .success(let look) = shown.config.look {
                 TriggerLookView(look: look, inputs: Self.inputs(shown, scope: scope)) { TriggerLookView.route($0, scope: scope) }
             }
         case .thanks(let shown):
-            if case .success(let look) = shown.config.look {
+            if #available(iOS 15.0, *), case .success(let look) = shown.config.look {
                 TriggerLookView(look: look, inputs: Self.inputs(shown, scope: scope)) { TriggerLookView.route($0, scope: scope) }
             }
         }

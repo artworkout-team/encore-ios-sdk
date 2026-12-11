@@ -143,6 +143,13 @@ internal struct TriggerTheme: Equatable {
     var onAccentOverride: AppearanceHex.RGBA? = nil
     /// The publisher's gradient end; nil keeps the look solid in ``background``.
     var backgroundEnd: AppearanceHex.RGBA? = nil
+    /// The publisher's chrome (font, radius, shadow, border, images); plain keeps the look's own.
+    var skin: TriggerSkin = .plain
+    /// The portal skin for this palette's scheme, applied before ``skin`` so app code wins.
+    var portalSkin: TriggerPortalSkin? = nil
+    /// The look's own background in this palette, nil when it sets none: a presented look's container
+    /// follows ``background`` only then.
+    var lookBackground: AppearanceHex.RGBA? = nil
 
     static let `default` = TriggerTheme(
         background: AppearanceHex.RGBA(r: 0x1E, g: 0x1F, b: 0x24, a: 255),
@@ -193,8 +200,22 @@ internal struct TriggerTheme: Equatable {
             secondary: AppearanceHex.parseField(appearance?.secondaryTextColor, name: "secondaryTextColor"),
             track: AppearanceHex.parseField(appearance?.trackColor, name: "trackColor"),
             onAccentOverride: AppearanceHex.parseField(appearance?.onAccentColor, name: "onAccentColor"),
-            backgroundEnd: AppearanceHex.parseField(appearance?.backgroundEndColor, name: "backgroundEndColor")
+            backgroundEnd: AppearanceHex.parseField(appearance?.backgroundEndColor, name: "backgroundEndColor"),
+            skin: TriggerSkin.resolve(appearance),
+            portalSkin: TriggerPortalSkin(portal?.skin, scheme: palette == .light ? .light : .dark, keepTokens: appTokens(appearance)),
+            lookBackground: lookBackground
         )
+    }
+
+    /// The appearance tokens app code owns on a trigger: an element drawn in one keeps the app's palette over the portal skin's colour.
+    static func appTokens(_ appearance: AppearanceConfig?) -> Set<String> {
+        func set(_ fields: String?...) -> Bool { fields.contains { $0.flatMap(AppearanceHex.parse) != nil } }
+        var tokens: Set<String> = []
+        if set(appearance?.backgroundColor, appearance?.backgroundEndColor, appearance?.textColor, appearance?.secondaryTextColor, appearance?.trackColor) {
+            tokens.formUnion(SheetSkinApplier.backgroundTokens)
+        }
+        if set(appearance?.accentColor, appearance?.onAccentColor) { tokens.formUnion(SheetSkinApplier.accentTokens) }
+        return tokens
     }
 
     /// Black or white, whichever reads on the accent as drawn (the arrow's glyph).

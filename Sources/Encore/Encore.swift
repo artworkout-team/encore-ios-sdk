@@ -19,6 +19,9 @@ public protocol EncoreProtocol: AnyObject {
     /// Controls whether the claim CTA on offer cards is tappable.
     var isClaimEnabled: Bool { get set }
 
+    /// Turns the SDK on or off for this launch. Not persisted: every launch starts on.
+    var isEnabled: Bool { get set }
+
     func configure(apiKey: String, purchaseController: EncorePurchaseController?, options: Encore.Options)
     func identify(userId: String, attributes: UserAttributes?)
     func setUserAttributes(_ attributes: UserAttributes)
@@ -44,6 +47,12 @@ public protocol EncoreProtocol: AnyObject {
 /// Requirements with defaults, so host conformers written before 2.3.0
 /// (test doubles) keep compiling.
 public extension EncoreProtocol {
+    /// Default: always on, and setting it does nothing. `Encore` implements the real switch.
+    var isEnabled: Bool {
+        get { true }
+        set {}
+    }
+
     /// Default: no-op. `Encore` implements the real set.
     func setLanguage(_ tag: String) {}
 
@@ -56,7 +65,7 @@ public extension EncoreProtocol {
 /// Main entry point for the Encore SDK.
 ///
 /// Access via `Encore.shared`. Configure early in app lifecycle,
-/// identify users after auth, then present offers via `placement(_:).show()`.
+/// identify users after auth, then present offers via `placement(_:).moment(_:).show()`.
 ///
 /// Thread Safety: The facade is `@MainActor` — invoke from a main-actor
 /// context (SwiftUI button action, `.task`, UIKit handler). Off-main
@@ -64,7 +73,7 @@ public extension EncoreProtocol {
 /// progressing app UI.
 @MainActor
 public final class Encore: EncoreProtocol {
-    internal static let sdkVersion: String = "2.4.0"
+    internal static let sdkVersion: String = "2.11.0"
     // Write-once references (assigned in configure(), read pervasively from
     // nonisolated accessors). Safe: Swift reference assignment is atomic and
     // these never change after configuration.
@@ -98,6 +107,22 @@ public final class Encore: EncoreProtocol {
     /// Every change to `isClaimEnabled`, so an open sheet follows it.
     internal let claimEnabledChanges = PassthroughSubject<Bool, Never>()
 
+    /// Turns the SDK on or off for this launch. Off: no events, no requests, no timers, `show()` resolves
+    /// `.notPresented(.disabled)` and triggers draw nothing; a sheet already open finishes. Not persisted:
+    /// every launch starts on, so set it at each launch, before or after `configure()`.
+    public var isEnabled: Bool {
+        get { SDKSwitch.isOn }
+        set {
+            guard newValue != SDKSwitch.isOn else { return }
+            SDKSwitch.isOn = newValue
+            Logger.info(.configuration, "SDK turned \(newValue ? "on" : "off")")
+            if newValue { turnedOn() } else { turnedOff() }
+            // Mounted triggers run their gate again (nothing while off, their offers once on). A regate,
+            // not a new person: what they already counted (an impression, the one automatic open) stays.
+            NotificationCenter.default.post(name: .encoreTriggerHeldOffersChanged, object: nil)
+        }
+    }
+
     /// Purchase mechanism: your ``EncorePurchaseController`` that runs real purchases
     /// through your subscription manager and returns a normalized ``EncorePurchaseResult``.
     /// Set via `configure(apiKey:purchaseController:options:)`. Strong reference (Encore retains it).
@@ -114,9 +139,16 @@ public final class Encore: EncoreProtocol {
     /// moves the offer set misses on its own, and one that cannot (any other
     /// attribute) reuses the set the SDK already holds instead of buying it again.
     private func refetchOffers() {
+        // Below the iOS 17 floor no offer can show, so nothing is prefetched, as on Android below API 24.
+        guard #available(iOS 15.0, *), Encore.isSupported else { return }
         Task { [weak self] in
             guard let self, let services = self.services else { return }
             await services.remoteConfigManager.awaitInFlightFetch()
+            // Turned off while the config was in flight: no refetch (its search would be refused anyway).
+            guard SDKSwitch.isOn else { return }
+            #if DEBUG
+            Encore.refetchStepObserverForTesting?("offers")
+            #endif
             services.offers.prefetch(
                 userId: services.user.currentUserId,
                 attributes: services.user.requestAttributes,
@@ -127,6 +159,10 @@ public final class Encore: EncoreProtocol {
             if let productId = services.remoteConfigManager.iapProductId {
                 _ = await IAPClient.fetchProductInfo(productId: productId)
             }
+            guard SDKSwitch.isOn else { return }
+            #if DEBUG
+            Encore.refetchStepObserverForTesting?("images")
+            #endif
             await Self.warmEnabledUseCases(services, userId: services.user.currentUserId)
         }
     }
@@ -134,8 +170,11 @@ public final class Encore: EncoreProtocol {
     /// The launch `/config` fetch and warm-ups, held until the app first becomes active, so a
     /// background launch fetches nothing. They read the current user, so an identify() first is covered.
     internal func scheduleLaunchWarmUp(_ container: ServiceContainer) {
+        // Below the iOS 17 floor no offer can show, so no /config arm is assigned and nothing is warmed.
+        guard #available(iOS 15.0, *), Encore.isSupported else { return }
         container.foregroundGate.runWhenOpen { [weak container] in
-            guard let container else { return }
+            // Turned off before the app was first active: the next turn-on warms instead.
+            guard let container, SDKSwitch.isOn else { return }
             container.remoteConfigManager.fetch(
                 userId: container.user.currentUserId,
                 sdkVersion: Encore.sdkVersion,
@@ -145,6 +184,11 @@ public final class Encore: EncoreProtocol {
             Task { [weak container] in
                 guard let container else { return }
                 await container.remoteConfigManager.awaitInFlightFetch()
+                // Turned off while the config was in flight: warm nothing (the StoreKit lookup skips the transport gate).
+                guard SDKSwitch.isOn else { return }
+                #if DEBUG
+                Encore.launchWarmObserverForTesting?()
+                #endif
                 container.offers.prefetch(
                     userId: container.user.currentUserId,
                     attributes: container.user.requestAttributes,
@@ -155,6 +199,7 @@ public final class Encore: EncoreProtocol {
                 if let productId = container.remoteConfigManager.iapProductId {
                     _ = await IAPClient.fetchProductInfo(productId: productId)
                 }
+                guard SDKSwitch.isOn else { return }
                 // Image warm for every other enabled use case, disk gated, so about once per device.
                 await Self.warmEnabledUseCases(container, userId: container.user.currentUserId)
             }
@@ -208,6 +253,10 @@ public final class Encore: EncoreProtocol {
             return
         }
 
+        // Before the launch warm-up below, so its search already carries the setting and the connection type.
+        if let personalization = options.personalization { Personalization.set(personalization) }
+        _ = ConnectionMonitor.shared
+
         let config = Configuration(
             apiKey: apiKey,
             logLevel: options.logLevel,
@@ -224,15 +273,38 @@ public final class Encore: EncoreProtocol {
         TriggerDebugStrings.install()
         #endif
         LegacyPrizeCount.remove()
+        CompletedCampaigns.removeLegacyList()
         // Late strict-unlock verification: refresh grants, then surface on outcomes.
         container.strictUnlockReconciler.onVerified = { [weak self] transactionId in
             try? await entitlementsManager?.refreshEntitlements()
+            // A user switch during the refresh cancels the pass: the outcome is not this user's.
+            guard !Task.isCancelled else { return }
             self?.yieldOutcome(.strictUnlockVerified(transactionId: transactionId))
         }
-        container.strictUnlockReconciler.start()
 
         // Set initial userId for infrastructure (UserManager ensures userId exists)
         let initialUserId = container.user.currentUserId
+        container.errors.setUserId(initialUserId)
+        if isEnabled {
+            start(container)
+        } else {
+            // Local state only; the first turn-on starts what configure() would have.
+            container.analytics.identifyUser(userId: initialUserId, attributes: container.user.userAttributes)
+            Logger.info(.configuration, "SDK is off: configured without starting")
+        }
+        Logger.info(.configuration, "SDK configured for \(config.environment) (via \(config.environmentSource)) | apiKey: \(String(config.apiKey.prefix(8)))... | baseURL: \(config.environment.apiBaseURL)")
+        // An EncoreClaim made before configure loads now.
+        NotificationCenter.default.post(name: .encoreDidConfigure, object: nil)
+        if let purchaseController {
+            Logger.info(.iap, "PurchaseController registered: \(type(of: purchaseController))")
+        }
+    }
+
+    /// Everything configure() starts: reconciliation, the launch warm-up, `sdk_initialized` and the daily active.
+    /// `announce` is false on a turn-on after configure() ran while off: nothing dropped while off is replayed.
+    private func start(_ container: ServiceContainer, announce: Bool = true) {
+        container.hasStarted = true
+        container.strictUnlockReconciler.start()
         scheduleLaunchWarmUp(container)
         if let lifecycle {
             let launchedInBackground = ForegroundGate.launchedInBackground
@@ -241,20 +313,44 @@ public final class Encore: EncoreProtocol {
         } else {
             container.foregroundGate.open()
         }
-        container.analytics.identifyUser(userId: initialUserId, attributes: container.user.userAttributes)
-        container.errors.setUserId(initialUserId)
+        container.analytics.identifyUser(userId: container.user.currentUserId, attributes: container.user.userAttributes)
         // No explicit distinctId: `sdk_initialized` resolves the same user id as
         // every other event. The bundle id stays on the event as `app_bundle_id`.
-        container.analytics.track(
-            SDKInitializedEvent(sdkVersion: Encore.sdkVersion, appBundleId: config.appBundleId)
-        )
-        Logger.info(.configuration, "SDK configured for \(config.environment) (via \(config.environmentSource)) | apiKey: \(String(config.apiKey.prefix(8)))... | baseURL: \(config.environment.apiBaseURL)")
-        // An EncoreClaim made before configure loads now.
-        NotificationCenter.default.post(name: .encoreDidConfigure, object: nil)
-        if let purchaseController {
-            Logger.info(.iap, "PurchaseController registered: \(type(of: purchaseController))")
+        if announce {
+            container.analytics.track(
+                SDKInitializedEvent(sdkVersion: Encore.sdkVersion, appBundleId: container.configuration.appBundleId)
+            )
         }
+        // Counted on every start; sent only once the app is in front, so a background launch is not a visit.
+        container.dailyActive.recordLaunch()
+        container.dailyActive.start(didForeground: lifecycle?.didForeground)
+        container.foregroundGate.runWhenOpen { [weak container] in container?.dailyActive.emitIfDue() }
     }
+
+    private func turnedOn() {
+        guard let services else { return }
+        // What waited on disk goes out first, on every turn-on (the outbox never started if configure() ran off).
+        services.outbox.resume()
+        if #available(iOS 15.0, *) { services.iapObserver?.reconcileTransactions() }
+        // A refresh refused while off (an identify() wipes them) would otherwise wait for the next foreground.
+        Task { [entitlements = services.entitlements] in try? await entitlements.refreshEntitlements() }
+        guard services.hasStarted else { return start(services, announce: false) }
+        services.strictUnlockReconciler.kick()
+        // Warmed again so the next show() opens fast. It waits only for the app's first activation of this
+        // launch: after that the gate stays open, so a turn-on from the background warms and sends today's
+        // daily active at once.
+        scheduleLaunchWarmUp(services)
+        sendDailyActiveIfOpen()
+        analyticsClient?.identifyUser(userId: services.user.currentUserId, attributes: services.user.userAttributes)
+    }
+
+    private func turnedOff() {
+        services?.outbox.stop()
+        services?.strictUnlockReconciler.pause()
+    }
+
+    /// Whether a host call may refetch now: the SDK is on and the app has been active since launch.
+    private var mayFetch: Bool { isEnabled && (services?.foregroundGate.isOpen ?? true) }
 
     // MARK: - User Identity
     
@@ -278,13 +374,20 @@ public final class Encore: EncoreProtocol {
         
         let previousUserId = userManager.currentUserId
         let wasAnonymous = !userManager.isIdentified
+        let switching = userManager.replacesIdentifiedUser(with: userId)
         let languageChanged = attributes.map { forwardLegacyLanguage($0, to: userManager) } ?? false
+        if switching {
+            Logger.warn("[INTEGRATION] identify() named a different user while one was signed in, without reset(): switched users and cleared the previous user's local state. Call reset() on logout.")
+            clearLocalUserState()
+        }
         let changed = userManager.identify(userId: userId, attributes: attributes)
         // An anonymous user's claims follow them when they identify, as the server moves them.
         if wasAnonymous { ClaimLog.shared.carryOver(from: previousUserId, to: userId) }
         // The anonymous user's Gifts Button tally follows them to their first identify (their own
         // anonymous id included); anyone else's goes.
-        if wasAnonymous || previousUserId != userId { GiftsButtonTally.live.identified(from: previousUserId, as: userId) }
+        if !switching, wasAnonymous || previousUserId != userId {
+            GiftsButtonTally.live.identified(from: previousUserId, as: userId)
+        }
         guard changed || languageChanged else { return }
         // Same user and language, new attributes: the cached offers were searched with the old ones
         // (the cache key holds only country and language). Cleared first, so the refetch and the
@@ -293,7 +396,7 @@ public final class Encore: EncoreProtocol {
         if targetingChanged { services?.offers.clearCache() }
 
         // Before the app first becomes active, the held launch warm-up fetches for this user.
-        if services?.foregroundGate.isOpen ?? true {
+        if mayFetch {
             remoteConfigManager.fetch(
                 userId: userId,
                 sdkVersion: Encore.sdkVersion,
@@ -303,13 +406,16 @@ public final class Encore: EncoreProtocol {
                 refetchOffers()
             }
         }
-        if previousUserId != userId {
-            // identify() links the previous id into this one, so its self-reported
-            // campaigns move too. The server carries its own records.
-            selfReportedCampaigns.carryOver(from: previousUserId, to: userId)
+        if switching {
             entitlementsManager.reset(thenRefresh: true)
-            // A pending strict claim belongs to the previous user.
-            strictUnlockReconciler?.clearPending()
+            // A strict claim stays with its owner; this user's own, if any, resumes.
+            strictUnlockReconciler?.identityChanged(from: previousUserId)
+        } else if previousUserId != userId {
+            // identify() links the previous id into this one, so its completed
+            // campaigns and pending strict claim move too. The server carries its own records.
+            completedCampaigns.carryOver(from: previousUserId, to: userId)
+            entitlementsManager.reset(thenRefresh: true)
+            strictUnlockReconciler?.carryOver(from: previousUserId, to: userId)
         }
         if previousUserId != userId || languageChanged {
             // Mounted triggers drop their cached variants and start over for the new user or language.
@@ -320,8 +426,28 @@ public final class Encore: EncoreProtocol {
         }
         analyticsClient.identifyUser(userId: userManager.currentUserId, attributes: userManager.userAttributes)
         errorsClient.setUserId(userManager.currentUserId)
+        if previousUserId != userId { sendDailyActiveIfOpen() }
+    }
+
+    /// The heartbeat counts users, so a new user in front gets theirs today.
+    private func sendDailyActiveIfOpen() {
+        guard let services, isEnabled, services.foregroundGate.isOpen else { return }
+        services.dailyActive.emitIfDue()
     }
     
+    /// The per-user state reset() and a change of signed-in user both clear. A switch keeps the
+    /// outbox and the previous user's claim log and strict claim, which are keyed to them.
+    private func clearLocalUserState() {
+        remoteConfigManager?.clearCache()
+        sduiConfigManager?.clearForcedFallback()
+        // In-flight fetches for the previous user are cancelled and never cached.
+        services?.offers.clearCache()
+        ClaimStatusCheck.shared.clear()
+        ReminderWindowStore.shared.clear()
+        TriggerNotShownRecords.clear()
+        GiftsButtonTally.live.clear()
+    }
+
     /// Merges new attributes into the current user's profile.
     public func setUserAttributes(_ attributes: UserAttributes) {
         guard let userManager = userManager,
@@ -412,7 +538,7 @@ public final class Encore: EncoreProtocol {
     /// Refetches /config and offers in the current language and re-identifies,
     /// so the next presentation and its events follow it.
     private func applyLanguage(_ userManager: UserManager) {
-        if services?.foregroundGate.isOpen ?? true {
+        if mayFetch {
             remoteConfigManager?.fetch(userId: userManager.currentUserId, sdkVersion: Encore.sdkVersion, language: userManager.language)
             refetchOffers()
         }
@@ -435,22 +561,16 @@ public final class Encore: EncoreProtocol {
             return
         }
         
-        remoteConfigManager.clearCache()
-        sduiConfigManager?.clearForcedFallback()
-        services?.offers.clearCache()
+        clearLocalUserState()
         entitlementsManager.reset()
         // A pending strict claim must not follow the next user, nor may the claim log.
         strictUnlockReconciler?.clearPending()
         ClaimLog.shared.clear(userId: userManager.currentUserId)
-        ClaimStatusCheck.shared.clear()
-        ReminderWindowStore.shared.clear()
-        TriggerNotShownRecords.clear()
-        GiftsButtonTally.live.clear()
         let newUserId = userManager.reset()
         TriggerIdentityChange.post()
 
         // The language override is the app's, not the user's: it survives reset.
-        if services?.foregroundGate.isOpen ?? true {
+        if mayFetch {
             remoteConfigManager.fetch(
                 userId: newUserId,
                 sdkVersion: Encore.sdkVersion,
@@ -459,6 +579,7 @@ public final class Encore: EncoreProtocol {
         }
         analyticsClient.identifyUser(userId: newUserId, attributes: UserAttributes())
         errorsClient.setUserId(newUserId)
+        sendDailyActiveIfOpen()
     }
     
     // MARK: - Publisher Reward
@@ -468,8 +589,8 @@ public final class Encore: EncoreProtocol {
     /// linking; set it any time before `show()`. Survives `reset()`.
     public var publisherRewardPolicy = PublisherRewardPolicy()
 
-    /// Campaigns each user said they finished, hidden from their lists on this device.
-    internal var selfReportedCampaigns = SelfReportedCampaigns()
+    /// Campaigns the server said each user already completed, hidden from their lists on this device.
+    internal var completedCampaigns = CompletedCampaigns()
 
     // MARK: - Outcomes Stream
 
@@ -513,9 +634,21 @@ public final class Encore: EncoreProtocol {
 
     // MARK: - Placements
 
-    /// Creates a placement builder for presenting offers.
+    /// The instance form of ``Encore/placement(_:)``, kept for `EncoreProtocol` and 2.x callers.
+    @available(*, deprecated, message: "Use the type-level call: Encore.placement(_:). Removed in 3.0.")
     public func placement(_ id: String? = nil) -> any PlacementBuilderProtocol {
         makePlacementBuilder(id)
+    }
+
+    internal func applyPersonalization(_ enabled: Bool) {
+        guard Personalization.current != enabled else { return }
+        Personalization.set(enabled)
+        // A held set was served under the old setting: mounted triggers serve again.
+        guard let offers = services?.offers else { return }
+        Task {
+            await offers.clearCacheNow()
+            TriggerHeldOffers.changed()
+        }
     }
 
     /// The concrete builder behind `placement(_:)`, for SDK-internal callers.
@@ -531,24 +664,26 @@ public final class Encore: EncoreProtocol {
         )
     }
 
-    /// Warm the offer set for `placementLabel` so the sheet opens without a
-    /// network round trip. Reuses a set already held (see `OffersCache.cacheTTL`).
-    ///
-    /// `useCase` is the use case the builder will present under. The warm must
-    /// resolve the variant for THAT use case — `show()` reads
-    /// `variantId(for: useCase)`, and the variant is part of the cache key, so
-    /// warming under the churn default filled a set a reward presentation
-    /// could never hit whenever the two variants differ.
-    internal func prefetchOffers(placementLabel: String?, useCase: UseCase = .reduceChurn) {
+    /// Warm the offer set for `placementLabel` so the sheet opens without a round trip.
+    /// `useCase` must be the one `show()` will use, because its variant is part of the cache key.
+    internal func prefetchOffers(placementLabel: String?, useCase: UseCase = .reduceChurn, context: PlacementContext? = nil) {
         guard services != nil else {
             Logger.error(.integration(.notConfigured), context: .configuration)
             return
         }
-        // A warm requested in the background waits for the app to become active, like the launch one.
-        services?.foregroundGate.runWhenOpen { [weak self] in self?.startPrefetch(placementLabel: placementLabel, useCase: useCase) }
+        // Below iOS 17 show() never presents, so a warm would only send /offers/search and /config.
+        guard Encore.isSupported else { return }
+        // Off: nothing is warmed; the next turn-on warms the launch set again.
+        guard isEnabled else { return }
+        // A warm requested in the background waits for the app to become active, like the launch one,
+        // and checks the switch again then: turned off while it was held, it never starts.
+        services?.foregroundGate.runWhenOpen { [weak self] in
+            guard SDKSwitch.isOn else { return }
+            self?.startPrefetch(placementLabel: placementLabel, useCase: useCase, context: context)
+        }
     }
 
-    private func startPrefetch(placementLabel: String?, useCase: UseCase) {
+    private func startPrefetch(placementLabel: String?, useCase: UseCase, context: PlacementContext?) {
         #if DEBUG
         Self.prefetchObserverForTesting?(placementLabel, useCase)
         #endif
@@ -568,55 +703,21 @@ public final class Encore: EncoreProtocol {
                 sdkVersion: Encore.sdkVersion,
                 language: services.user.language
             )
+            // Turned off while the config loaded: the warm stops here.
+            guard SDKSwitch.isOn else { return }
             services.offers.prefetch(
                 userId: services.user.currentUserId,
                 attributes: services.user.requestAttributes,
                 variantId: services.sduiConfigManager.variantId(for: useCase),
                 placementId: placementLabel,
                 useCase: useCase,
-                cachePlacementId: services.remoteConfigManager.cachePlacement(for: placementLabel)
+                cachePlacementId: services.remoteConfigManager.cachePlacement(for: placementLabel),
+                context: context,
+                purpose: OfferSearchPurpose.prefetch
             )
-        }
-    }
-
-    /// `placement(_:).hasOffers()`: the gates `OfferSheetCoordinator.start()`
-    /// runs before it draws, in the same order and with the same inputs, so
-    /// the offer set it reads is the one the next `show()` reads from the cache.
-    internal func hasOffers(placementLabel: String?, useCase: UseCase) async -> Bool {
-        guard Encore.isSupported else { return false }
-        guard let services else {
-            Logger.error(.integration(.notConfigured), context: .configuration)
-            return false
-        }
-        // A check before the app first became active starts the held warm-up, as show() does.
-        services.foregroundGate.open()
-        let userId = services.user.currentUserId
-        guard !userId.isEmpty else { return false }
-        await services.remoteConfigManager.loadConfig(
-            for: useCase,
-            userId: userId,
-            sdkVersion: Encore.sdkVersion,
-            language: services.user.language
-        )
-        // A nil template is the server's kill switch: show() presents nothing.
-        let layout = services.sduiConfigManager.presentationLayout(for: useCase, strings: SDKStrings.current)
-        guard layout.config != nil else { return false }
-        // Strict unlock narrows the eligible set and skips the cache, as in show().
-        let unlockMode = configuration?.unlock ?? .optimistic
-        do {
-            let fetched = try await services.offers.fetchOffers(
-                userId: userId,
-                attributes: services.user.requestAttributes,
-                variantId: layout.variantId,
-                placementId: placementLabel,
-                maxPostbackTimeMs: unlockMode == .strict ? StrictUnlock.maxPostbackTimeMs : nil,
-                useCase: useCase,
-                cachePlacementId: services.remoteConfigManager.cachePlacement(for: placementLabel)
-            )
-            return !selfReportedCampaigns.excluding(from: fetched, userId: userId).offerList.isEmpty
-        } catch {
-            Logger.debug(.offers, "hasOffers for \(useCase.rawValue) failed: \(error)")
-            return false
+            // After the offers request is on its way: a 3D variant this device can play starts its art and its
+            // SceneKit warm-up now, ahead of the tap. A 2D variant, or a 3D one the preflight swaps, starts nothing.
+            TriggerSheet.warmAhead(for: useCase, configs: services.sduiConfigManager)
         }
     }
 
@@ -625,16 +726,26 @@ public final class Encore: EncoreProtocol {
     /// label and use case it was asked to resolve. Fired synchronously so
     /// wiring tests need no async coordination.
     internal static var prefetchObserverForTesting: ((String?, UseCase) -> Void)?
+    /// Test seam: fires when the launch warm-up gets past its config wait and starts warming.
+    nonisolated(unsafe) internal static var launchWarmObserverForTesting: (() -> Void)?
+    /// Test seam: fires as the identify or language refetch passes each switch check ("offers", then "images").
+    nonisolated(unsafe) internal static var refetchStepObserverForTesting: ((String) -> Void)?
     #endif
     
-    /// Static convenience for `Encore.shared.placement(_:)`.
+    /// Creates a placement builder for presenting offers. Chain `.moment(_:)` to say why you show it now.
     public static func placement(_ id: String? = nil) -> any PlacementBuilderProtocol {
-        shared.placement(id)
+        shared.makePlacementBuilder(id)
+    }
+
+    /// Turns personalization off (or back on), as your app's own setting says. Saved on the device,
+    /// per device, so the next launch's first request already carries it.
+    public static func setPersonalization(_ enabled: Bool) {
+        shared.applyPersonalization(enabled)
     }
 
     // MARK: - Entitlement Queries
     
-    /// Checks if an entitlement is active. Auto-refreshes from server if needed.
+    /// Checks if an entitlement is active. Auto-refreshes from server if needed, except while `isEnabled` is false.
     public func isActive(_ type: Entitlement, in scope: EntitlementScope = .all) async -> Bool {
         guard let entitlementsManager = entitlementsManager else { 
             Logger.error(.integration(.notConfigured), context: .configuration)
@@ -699,18 +810,31 @@ extension Encore {
         /// Controls when the SDK grants entitlements after an offer flow.
         public var unlock: UnlockMode
 
-        /// Scans StoreKit history and links each `originalTransactionID` for lift measurement.
-        /// Set `false` to stop that scan and those uploads; events still carry `app_account_id`.
+        /// Scans StoreKit history and links each `originalTransactionID` for lift measurement, and
+        /// reads Apple's app transaction id as the person key. Set `false` to stop every store read:
+        /// no history scan, no uploads, no app transaction id on events; NCL cohorts then hash the user id.
         public var transactionLinking: Bool
 
+        /// Your app's personalization switch for this user, applied before the first request of the launch.
+        /// Nil keeps the value last set; a value is saved as `setPersonalization(_:)` saves it.
+        public var personalization: Bool?
+
+        @_disfavoredOverload
         public init(
             logLevel: LogLevel = .none,
             unlock: UnlockMode = .optimistic,
-            transactionLinking: Bool = true
+            transactionLinking: Bool = true,
+            personalization: Bool? = nil
         ) {
             self.logLevel = logLevel
             self.unlock = unlock
             self.transactionLinking = transactionLinking
+            self.personalization = personalization
+        }
+
+        /// The 2.6.0 signature with its defaults, kept so binaries built against it still link (library evolution).
+        public init(logLevel: LogLevel = .none, unlock: UnlockMode = .optimistic, transactionLinking: Bool = true) {
+            self.init(logLevel: logLevel, unlock: unlock, transactionLinking: transactionLinking, personalization: nil)
         }
     }
 }

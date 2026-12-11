@@ -17,13 +17,18 @@ public struct GiftsButton: View {
     private let values: [String: String]
     private let alignment: EncoreAlignment
     private var texts: [TriggerTextSlot: String] = [:]
+    private var sheetText = TriggerSheetText()
+    private var hostState: GiftsButtonHostState?
+    private var onShowingChange: ((Bool) -> Void)?
+    private var moment: Moment?
 
     /// - Parameters:
     ///   - placement: Your label for where the button sits, e.g. "streak".
     ///   - useCase: The sheet it opens and the experiments it joins. Churn renders nothing for now.
     ///   - autoOpen: `.off` forbids a look that opens the sheet by itself; nil (the default) lets Encore decide.
     ///   - icon: The icon its look draws: the gift (default), your app's icon, or none.
-    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults.
+    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults. The sheet it
+    ///     opens takes only the accent and its ink.
     ///   - publisherReward: Your prize on the sheet it opens, as `placement(_:).publisherReward(_:)`.
     ///   - onResult: Called once per sheet it opens, after it closes, with what `show()` returns.
     ///   - values: Your values for its look (and the reminder it turns into) to show, e.g. `["minutes": "60"]` for a look that says
@@ -51,7 +56,8 @@ public struct GiftsButton: View {
     ///   - layout: Pins one look (demos and tests). Apps never pin: Encore picks looks per placement.
     ///   - autoOpen: `.off` forbids a look that opens the sheet by itself; nil (the default) lets Encore decide.
     ///   - icon: The icon its look draws: the gift (default), your app's icon, or none.
-    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults.
+    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults. The sheet it
+    ///     opens takes only the accent and its ink.
     ///   - publisherReward: Your prize on the sheet it opens, as `placement(_:).publisherReward(_:)`.
     ///   - onResult: Called once per sheet it opens, after it closes, with what `show()` returns.
     ///   - values: Your values for its look (and the reminder it turns into) to show, e.g. `["minutes": "60"]` for a look that says
@@ -87,6 +93,32 @@ public struct GiftsButton: View {
             onResult: onResult, values: values, alignment: alignment
         )
         .headline(texts[.headline]).subheadline(texts[.subheadline]).cta(texts[.cta])
+        .sheetHeadline(sheetText.headline).sheetSubheadline(sheetText.subheadline)
+        .hostState(hostState).onShowingChange(onShowingChange).moment(moment)
+    }
+
+    /// Why your app shows the button now, such as `.streak(3)`.
+    /// It goes on the show event and on the next search this placement makes; while the launch list is fresh, that list still backs the sheet.
+    public func moment(_ moment: Moment?) -> Self {
+        var copy = self
+        copy.moment = moment
+        return copy
+    }
+
+    /// Your app's state for this gift: while `.locked` a tap opens nothing and the look hints; `.ready`
+    /// and `.done` tap as usual. A change redraws in place, with no new request. Events carry its status only.
+    public func hostState(_ state: GiftsButtonHostState?) -> Self {
+        var copy = self
+        copy.hostState = state
+        return copy
+    }
+
+    /// Called on the main thread with whether a look is drawn: on the first answer, then on each change.
+    /// Never called before `configure()`, so draw your own view until it says false.
+    public func onShowingChange(_ action: @escaping (Bool) -> Void) -> Self {
+        var copy = self
+        copy.onShowingChange = action
+        return copy
     }
 
     /// Your headline, over the look's own (a blank or nil one keeps the look's). Plain text, at most
@@ -100,6 +132,21 @@ public struct GiftsButton: View {
     /// Your button label, over the look's own; as ``headline(_:)``. Only looks that draw a label take it.
     public func cta(_ text: String?) -> Self { withText(text, for: .cta) }
 
+    /// The headline of the sheet a tap opens, as `placement(_:).headline(_:)`; nil or blank keeps the
+    /// sheet's own. Checked like ``headline(_:)``, which styles only the button and never reaches the sheet.
+    public func sheetHeadline(_ text: String?) -> Self {
+        var copy = self
+        copy.sheetText.headline = text
+        return copy
+    }
+
+    /// The subheadline of the sheet a tap opens; as ``sheetHeadline(_:)``.
+    public func sheetSubheadline(_ text: String?) -> Self {
+        var copy = self
+        copy.sheetText.subheadline = text
+        return copy
+    }
+
     private func withText(_ text: String?, for slot: TriggerTextSlot) -> Self {
         var copy = self
         copy.texts[slot] = text
@@ -109,12 +156,25 @@ public struct GiftsButton: View {
 
 /// UIKit twin of ``GiftsButton``: an ``EncoreTriggerView`` for GiftsButton.
 public final class GiftsButtonView: EncoreTriggerView {
+    /// Your app's state for this gift, as ``GiftsButton/hostState(_:)``; settable any time.
+    public var hostState: GiftsButtonHostState? {
+        get { mountHostState }
+        set { mountHostState = newValue }
+    }
+
+    /// As ``GiftsButton/onShowingChange(_:)``; settable any time.
+    public var onShowingChange: ((Bool) -> Void)? {
+        get { mountShowingChange }
+        set { mountShowingChange = newValue }
+    }
+
     /// - Parameters:
     ///   - placement: Your label for where the button sits, e.g. "streak".
     ///   - useCase: The sheet it opens and the experiments it joins. Churn renders nothing for now.
     ///   - autoOpen: `.off` forbids a look that opens the sheet by itself; nil (the default) lets Encore decide.
     ///   - icon: The icon its look draws: the gift (default), your app's icon, or none.
-    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults.
+    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults. The sheet it
+    ///     opens takes only the accent and its ink.
     ///   - publisherReward: Your prize on the sheet it opens; also settable later.
     ///   - onResult: Called once per sheet it opens, after it closes; also settable later.
     ///   - values: Your values for the look to show; also settable later (see ``EncoreTriggerView/values``).
@@ -139,7 +199,8 @@ public final class GiftsButtonView: EncoreTriggerView {
     ///   - layout: Pins one look (demos and tests). Apps never pin: Encore picks looks per placement.
     ///   - autoOpen: `.off` forbids a look that opens the sheet by itself; nil (the default) lets Encore decide.
     ///   - icon: The icon its look draws: the gift (default), your app's icon, or none.
-    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults.
+    ///   - appearance: Brand colours; unset fields use the server's, then Encore's defaults. The sheet it
+    ///     opens takes only the accent and its ink.
     ///   - publisherReward: Your prize on the sheet it opens; also settable later.
     ///   - onResult: Called once per sheet it opens, after it closes; also settable later.
     ///   - values: Your values for the look to show; also settable later (see ``EncoreTriggerView/values``).

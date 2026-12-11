@@ -24,8 +24,9 @@ internal struct Configuration: Sendable {
     let environmentSource: String
     let logLevel: Encore.LogLevel
     let unlock: UnlockMode
-    /// When false the StoreKit transaction observer is never created: no history scan, no iap-links.
-    /// `app_account_id` still ships on analytics events; it is resolved at init, not by the observer.
+    /// Scans StoreKit history and links each `originalTransactionID` for lift measurement, and
+    /// reads Apple's app transaction id as the person key. False stops every store read: no observer,
+    /// no uploads, no app transaction id on events (a stored one is removed); NCL cohorts hash the user id.
     let transactionLinking: Bool
 
     init(
@@ -70,8 +71,8 @@ internal enum EnvironmentConfiguration: CustomStringConvertible, Equatable, Send
     var apiBaseURL: URL {
         let urlString: String = switch self {
         case .local:       "http://\(Self.localHost()):4000/publisher/sdk/v1"
-        case .development: "https://api.dev.encorekit.com/publisher/sdk/v1"
-        case .staging:     "https://api.staging.encorekit.com/publisher/sdk/v1"
+        case .development: "https://api.dev.encorekit.com/encore/publisher/sdk/v1"
+        case .staging:     "https://api.staging.encorekit.com/encore/publisher/sdk/v1"
         case .production:  "https://api.encorekit.com/encore/publisher/sdk/v1"
         case .mock:        "https://mock.api.encorekit.com"
         }
@@ -89,15 +90,14 @@ internal enum EnvironmentConfiguration: CustomStringConvertible, Equatable, Send
         return safeURL(urlString)
     }
     
-    /// The host the `.local` environment talks to. DEBUG builds only: an `EncoreLocalHost`
-    /// process variable, else a saved `EncoreLocalHost` default (a demo's in-app switch, read at
-    /// launch), else the Info.plist value (e.g. the Mac's LAN IP); otherwise, and always in
-    /// release, `localhost`.
+    /// The host the `.local` environment talks to. DEBUG builds only: an `EncoreLocalHost` process variable,
+    /// else a saved `EncoreLocalHost` default (a demo's in-app switch), else the Info.plist value (e.g. the
+    /// Mac's LAN IP); otherwise, and always in release, `localhost`.
     static func localHost(environment: [String: String]? = nil, savedValue: String?? = nil, infoValue: Any?? = nil) -> String {
         #if DEBUG
         let key = "EncoreLocalHost"
         let processValue = (environment ?? ProcessInfo.processInfo.environment)[key]
-        let saved = savedValue ?? UserDefaults.standard.string(forKey: key)
+        let saved = savedValue ?? StorageLocation.current.defaults.string(forKey: key)
         let plistValue = (infoValue ?? Bundle.main.object(forInfoDictionaryKey: key)) as? String
         let candidates = [processValue, saved, plistValue]
         for case let value? in candidates {

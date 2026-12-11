@@ -1,17 +1,12 @@
-// Sources/Encore/Core/Infrastructure/Outbox/OutboxStorage.swift
-//
-// File-based storage for the outbox queue.
-// Each job is stored as a separate JSON file for memory efficiency.
+// File-based storage for the outbox queue, one JSON file per job for memory efficiency.
 // Files are named by an enqueue sequence, so delivery order is enqueue order.
 
 import Foundation
 
 // MARK: - Outbox Storage
 
-/// File-based storage for outbox jobs.
-/// - Jobs are stored as individual JSON files (zero memory footprint when not processing)
-/// - File naming uses sequence + UUID, so delivery order is enqueue order
-/// - Automatic eviction enforces storage limits
+/// File-based storage for outbox jobs, named by sequence and UUID so delivery order is enqueue order.
+/// Eviction enforces the job count and age limits.
 internal final class OutboxStorage: @unchecked Sendable {
     
     // MARK: - Configuration
@@ -53,11 +48,11 @@ internal final class OutboxStorage: @unchecked Sendable {
         if let directory {
             self.directory = directory
         } else {
-            let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            let appSupport = StorageLocation.current.applicationSupport ?? fileManager.temporaryDirectory
             self.directory = appSupport.appendingPathComponent("com.encore.sdk/outbox", isDirectory: true)
         }
         
-        try? fileManager.createDirectory(at: self.directory, withIntermediateDirectories: true)
+        ensureDirectoryExists()
         queue.sync {
             Self.writeLock.lock()
             defer { Self.writeLock.unlock() }
@@ -75,6 +70,7 @@ internal final class OutboxStorage: @unchecked Sendable {
         queue.sync {
             Self.writeLock.lock()
             defer { Self.writeLock.unlock() }
+            ensureDirectoryExists()
             // sequence-uuid.json. The sequence is the creation millisecond, but
             // never at or below the last one handed out, so neither a job
             // created in the same millisecond nor a clock moved back can sort
@@ -89,14 +85,12 @@ internal final class OutboxStorage: @unchecked Sendable {
                 try data.write(to: fileURL, options: .atomic)
                 Logger.debug("OutboxStorage: Enqueued job: \(job.id)")
             } catch {
-                // Report to error services - disk failures are critical for data integrity
-                Logger.error(
-                    .transport(.persistence(error)),
-                    context: .outbox
-                )
+                // Disk failures are critical for data integrity, so the first of each kind
+                // is reported. The rest of the burst logs as a warning.
+                Self.reportWriteFailure(error)
                 return false
             }
-            
+
             // Evict old jobs to stay within limits
             trim()
             return true
@@ -128,17 +122,15 @@ internal final class OutboxStorage: @unchecked Sendable {
         queue.sync {
             guard let filename = sortedFilenames().first(where: { $0.contains(job.id) }) else { return false }
             let fileURL = directory.appendingPathComponent(filename)
-            
+
             do {
                 let data = try encoder.encode(job)
                 try data.write(to: fileURL, options: .atomic)
                 return true
             } catch {
-                // Report to error services - update failures could lead to stuck jobs
-                Logger.error(
-                    .transport(.persistence(error)),
-                    context: .outbox
-                )
+                // Update failures could lead to stuck jobs, so the first of each kind is
+                // reported. A full disk fails this write for every job in the queue.
+                Self.reportWriteFailure(error)
                 return false
             }
         }
@@ -159,7 +151,20 @@ internal final class OutboxStorage: @unchecked Sendable {
     }
     
     // MARK: - Private Helpers
-    
+
+    /// A failed enqueue drops the job; a failed update leaves it on disk with its old attempt count.
+    private static func reportWriteFailure(_ error: Error, file: String = #file, line: Int = #line, function: String = #function) {
+        PersistenceFailureReporter.report(error, context: .outbox, source: "OutboxStorage", file: file, line: line, function: function)
+    }
+
+    /// Recreates the outbox directory if the OS removed it since init. It keeps the host app's
+    /// protection class: the outbox holds identify payloads, so it never lowers that choice.
+    private func ensureDirectoryExists() {
+        if !fileManager.fileExists(atPath: directory.path) {
+            try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+    }
+
     /// Job filenames in enqueue order: by numeric sequence prefix, then name.
     /// Files written before the sequence carry their creation millisecond in
     /// the same place, so they keep their order.
@@ -182,24 +187,40 @@ internal final class OutboxStorage: @unchecked Sendable {
         Int64(filename.prefix { $0 != "-" }) ?? 0
     }
     
-    /// Renumbers `POST /users` handshakes ahead of every other job, keeping each group's order.
-    /// Enqueue order already does this; it repairs a queue saved by an older build, where an
-    /// identify could sort ahead of the handshake that creates its user.
+    /// Repairs a queue an older build saved, where an identify could sort ahead of the handshake that creates
+    /// its user: each `POST /users` moves to just before the first earlier identify from its user. Nothing
+    /// else moves. Android's `handshakesFirst`, stateless and run on every open.
     private func moveHandshakesFirst() {
         let filenames = sortedFilenames()
-        let isHandshake = filenames.map { name in
-            loadJob(filename: name).map { $0.request.path == "users" && $0.request.method == "POST" } ?? false
+        let jobs = filenames.map(loadJob(filename:))
+        let inits = jobs.map { $0.flatMap { $0.request.path == "users" && $0.request.method == "POST" ? Self.bodyField("userId", of: $0) : nil } }
+        let aliasFrom = jobs.map { $0.flatMap { $0.request.path == "users/identify" ? Self.bodyField("currentUserId", of: $0) : nil } }
+        var ordered = Array(filenames.indices)
+        for index in filenames.indices {
+            guard let userId = inits[index],
+                  let alias = ordered.firstIndex(where: { aliasFrom[$0] == userId }),
+                  let position = ordered.firstIndex(of: index), alias < position else { continue }
+            ordered.remove(at: position)
+            ordered.insert(index, at: alias)
         }
-        guard let firstOther = isHandshake.firstIndex(of: false),
-              isHandshake[firstOther...].contains(true),
-              let head = filenames.first.map(Self.sequence(of:)) else { return }
-        let handshakes = zip(filenames, isHandshake).filter(\.1).map(\.0)
-        guard head > Int64(handshakes.count) else { return }
-        for (offset, name) in handshakes.enumerated() {
-            let rest = name.drop { $0 != "-" }
-            let renamed = "\(head - Int64(handshakes.count - offset))\(rest)"
-            try? fileManager.moveItem(at: directory.appendingPathComponent(name), to: directory.appendingPathComponent(renamed))
+        guard ordered != Array(filenames.indices), let head = filenames.first.map(Self.sequence(of:)),
+              head > Int64(filenames.count) else { return }
+        // Renumbered below the current head, so no new name collides with one on disk.
+        for (offset, index) in ordered.enumerated() {
+            let name = filenames[index]
+            let renamed = "\(head - Int64(filenames.count - offset))\(name.drop { $0 != "-" })"
+            do {
+                try fileManager.moveItem(at: directory.appendingPathComponent(name), to: directory.appendingPathComponent(renamed))
+            } catch {
+                // That job keeps its old number and sorts after the renumbered jobs.
+                Logger.warn("OutboxStorage: could not reorder \(name): \(error)")
+            }
         }
+    }
+
+    private static func bodyField(_ name: String, of job: OutboxJob) -> String? {
+        guard let body = job.request.body, let dict = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return nil }
+        return dict[name] as? String
     }
 
     /// Load a job from a file.

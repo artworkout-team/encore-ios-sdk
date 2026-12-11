@@ -19,6 +19,11 @@ import Combine
 /// server-initiated events, not `Product.purchase()`. `Transaction.all` catches everything.
 @available(iOS 15.0, *)
 internal final class IAPTransactionObserver {
+    #if DEBUG
+    /// Sees each scan request, so a test can tell a turn-on asked for one.
+    nonisolated(unsafe) static var reconcileObserverForTesting: (() -> Void)?
+    #endif
+
     
     // MARK: - Dependencies
     
@@ -68,6 +73,10 @@ internal final class IAPTransactionObserver {
     /// Scans all transactions and links any new originalTransactionIds to the app account.
     /// No-op if appAccountId is unavailable (iOS <16 or unverified).
     func reconcileTransactions() {
+        #if DEBUG
+        Self.reconcileObserverForTesting?()
+        #endif
+        guard SDKSwitch.isOn else { return }
         guard let appAccountId = userManager?.appAccountId else {
             Logger.debug(.iap, "No appAccountId — skipping reconciliation")
             return

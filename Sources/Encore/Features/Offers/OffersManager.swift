@@ -45,7 +45,7 @@ internal actor OffersCache {
         let variantId: String?
         /// The server resolves the surface from it when no variant is sent.
         let useCase: UseCase?
-        /// Set only for a placement `/config` lists as ruled (HQ-0273).
+        /// The placement label: every labelled placement keys its own set (R5/R6).
         let placementId: String?
         let countryCode: String?
         let language: String?
@@ -67,18 +67,36 @@ internal actor OffersCache {
         }
     }
 
+    /// The serve handle (ADR-057): which placement and moment the set was served for.
+    struct ServeMatch: Sendable, Hashable {
+        var placementLabel: String?
+        var momentFingerprint: String?
+
+
+    }
+
+    /// One handle per cache key and serve, so two mounts with different moments never replace each other.
+    private struct EntryKey: Hashable {
+        let key: CacheKey
+        let serve: ServeMatch
+    }
+
+    /// Handles kept per cache key: enough for every mount on a screen, bounded for a moment that keeps changing.
+    private static let handlesPerKey = 8
+
     private struct CacheEntry {
         let key: CacheKey
         let response: OfferResponse
         let timestamp: Date
+        let serve: ServeMatch
     }
 
     /// One entry per key, so a ruled placement's set sits beside the shared one
     /// instead of evicting it. Bounded by the TTL and the current user.
-    private var entries: [CacheKey: CacheEntry] = [:]
-    /// In flight per key, so a ruled placement's prefetch never cancels the
-    /// shared one (or the reverse).
-    private var prefetchTasks: [CacheKey: InFlight] = [:]
+    private var entries: [EntryKey: CacheEntry] = [:]
+    /// In flight per key and serve, so a ruled placement's prefetch never cancels the
+    /// shared one (or the reverse), nor one mount's warm another's.
+    private var prefetchTasks: [EntryKey: InFlight] = [:]
     /// Bumped per key by `remove` and for every key by `clear`, so a direct fetch that
     /// started before either cannot store its now-stale answer.
     private var generations: [CacheKey: Int] = [:]
@@ -95,67 +113,86 @@ internal actor OffersCache {
         /// that finishes after `clear()` cannot drop its replacement.
         let token: UUID
         let task: Task<OfferResponse?, Never>
+        let serve: ServeMatch
     }
 
     // MARK: - Cache reads
 
     /// Returns cached response if fresh and matching, otherwise nil.
-    func cached(userId: String, variantId: String?, attributes: UserAttributes?, useCase: UseCase? = nil, placementId: String? = nil) -> OfferResponse? {
-        cached(CacheKey(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: placementId))
+    func cached(userId: String, variantId: String?, attributes: UserAttributes?, useCase: UseCase? = nil, placementId: String? = nil, serve: ServeMatch = ServeMatch()) -> OfferResponse? {
+        cached(CacheKey(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: placementId), serve: serve)
     }
 
     /// When the live entry for these arguments stops being served, or nil when there is none.
-    func expiry(userId: String, variantId: String?, attributes: UserAttributes?, useCase: UseCase? = nil, placementId: String? = nil) -> Date? {
+    func expiry(userId: String, variantId: String?, attributes: UserAttributes?, useCase: UseCase? = nil, placementId: String? = nil, serve: ServeMatch = ServeMatch()) -> Date? {
         let key = CacheKey(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: placementId)
-        guard let entry = entries[key], !isExpired(entry) else { return nil }
-        return entry.timestamp.addingTimeInterval(Self.cacheTTL)
+        return entry(key, serve: serve)?.timestamp.addingTimeInterval(Self.liveTTL)
     }
 
-    private func cached(_ key: CacheKey) -> OfferResponse? {
-        guard let entry = entries[key], !isExpired(entry) else { return nil }
+    /// The live set for this show. Switch on: only this placement and moment (R5/R6). Switch off
+    /// (R28, as main): the newest live set for the key, so the launch list backs any placement.
+    private func entry(_ key: CacheKey, serve: ServeMatch) -> CacheEntry? {
+        if let own = entries[EntryKey(key: key, serve: serve)], !isExpired(own) { return own }
+        guard !ServeSwitches.current.earliestPoint else { return nil }
+        return entries.values.filter { $0.key == key && !isExpired($0) }.max { $0.timestamp < $1.timestamp }
+    }
+
+    private func cached(_ key: CacheKey, serve: ServeMatch) -> OfferResponse? {
+        guard let entry = entry(key, serve: serve) else { return nil }
         Logger.debug(.offers, "Using prefetched offers (\(entry.response.offerCount) offers, age=\(ageMs(entry))ms)")
         return entry.response
     }
 
     /// Returns the in-flight prefetch task if it matches this request, otherwise nil.
-    func inFlightTask(userId: String, variantId: String?, attributes: UserAttributes?, useCase: UseCase? = nil, placementId: String? = nil) -> Task<OfferResponse?, Never>? {
-        inFlightTask(CacheKey(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: placementId))
+    func inFlightTask(userId: String, variantId: String?, attributes: UserAttributes?, useCase: UseCase? = nil, placementId: String? = nil, serve: ServeMatch = ServeMatch()) -> Task<OfferResponse?, Never>? {
+        inFlightTask(CacheKey(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: placementId), serve: serve)
     }
 
-    private func inFlightTask(_ key: CacheKey) -> Task<OfferResponse?, Never>? {
-        guard let task = prefetchTasks[key]?.task, !task.isCancelled else { return nil }
-        return task
+    private func inFlightTask(_ key: CacheKey, serve: ServeMatch) -> Task<OfferResponse?, Never>? {
+        if let own = prefetchTasks[EntryKey(key: key, serve: serve)], !own.task.isCancelled { return own.task }
+        guard !ServeSwitches.current.earliestPoint else { return nil }
+        return prefetchTasks.first { $0.key.key == key && !$0.value.task.isCancelled }?.value.task
     }
 
     /// Stores a response in the cache.
     /// Stores only if nothing evicted this set (or cleared the cache) since `generation` was read.
-    func store(userId: String, variantId: String?, attributes: UserAttributes?, useCase: UseCase? = nil, placementId: String? = nil, response: OfferResponse, generation: (clear: Int, key: Int)) {
+    func store(userId: String, variantId: String?, attributes: UserAttributes?, useCase: UseCase? = nil, placementId: String? = nil, serve: ServeMatch = ServeMatch(), response: OfferResponse, generation: (clear: Int, key: Int)) {
         let key = CacheKey(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: placementId)
         guard generation.clear == clearGeneration, generation.key == (generations[key] ?? 0) else {
             Logger.debug(.offers, "Dropped a fetch that finished after its set was evicted")
             return
         }
-        store(key, response: response)
+        store(key, serve: serve, response: response)
     }
 
-    func store(userId: String, variantId: String?, attributes: UserAttributes?, useCase: UseCase? = nil, placementId: String? = nil, response: OfferResponse) {
-        store(CacheKey(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: placementId), response: response)
+    func store(userId: String, variantId: String?, attributes: UserAttributes?, useCase: UseCase? = nil, placementId: String? = nil, serve: ServeMatch = ServeMatch(), response: OfferResponse) {
+        store(CacheKey(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: placementId), serve: serve, response: response)
     }
 
-    private func store(_ key: CacheKey, response: OfferResponse) {
+    /// A new serve replaces its own handle, so that serve's older request id is never bound again.
+    private func store(_ key: CacheKey, serve: ServeMatch, response: OfferResponse) {
+        let entryKey = EntryKey(key: key, serve: serve)
+        // Switch off (R28): one set per key, as main, so a new serve replaces the key's live set.
+        let onePerKey = !ServeSwitches.current.earliestPoint
         // A live set replaced under a mounted trigger (a fresh prize-promise search): it re-gates.
-        let replacingLive = entries[key].map { !isExpired($0) } ?? false
-        entries = entries.filter { $0.key.userId == key.userId && !isExpired($0.value) }
-        entries[key] = CacheEntry(key: key, response: response, timestamp: Date())
+        let replacingLive = onePerKey
+            ? entries.values.contains { $0.key == key && !isExpired($0) }
+            : entries[entryKey].map { !isExpired($0) } ?? false
+        entries = entries.filter { $0.key.key.userId == key.userId && !isExpired($0.value) && !(onePerKey && $0.key.key == key) }
+        // Switch on (R5/R6): a serve replaces only its own placement-and-moment handle, so two mounts
+        // on one placement with different moments keep theirs, as Android does.
+        let siblings = entries.values.filter { $0.key == key && $0.serve != serve }.sorted { $0.timestamp > $1.timestamp }
+        for old in siblings.dropFirst(Self.handlesPerKey - 1) { entries[EntryKey(key: key, serve: old.serve)] = nil }
+        entries[entryKey] = CacheEntry(key: key, response: response, timestamp: Date(), serve: serve)
         if replacingLive { TriggerHeldOffers.changed() }
     }
 
     /// Stores a prefetch's set only while that run is still the key's own. The
     /// check runs here, on the actor, because a clear() or a new identity can
     /// land between the search returning and this call.
-    private func land(_ response: OfferResponse, key: CacheKey, token: UUID) -> Bool {
-        guard prefetchTasks[key]?.token == token else { return false }
-        store(key, response: response)
+    private func land(_ response: OfferResponse, key: CacheKey, serve: ServeMatch, token: UUID) -> Bool {
+        guard prefetchTasks[EntryKey(key: key, serve: serve)]?.token == token else { return false }
+        store(key, serve: serve, response: response)
         return true
     }
 
@@ -178,6 +215,7 @@ internal actor OffersCache {
         variantId: String?,
         useCase: UseCase? = nil,
         placementId: String? = nil,
+        serve: ServeMatch = ServeMatch(),
         search: @Sendable @escaping (String, UserAttributes?, String?) async throws -> OfferResponse
     ) -> Task<OfferResponse?, Never>? {
         let key = CacheKey(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: placementId)
@@ -185,16 +223,16 @@ internal actor OffersCache {
         // The whole point of a TTL: warming what we already hold is a wasted
         // round trip. configure() → identify() → setUserAttributes() all warm
         // the same set within seconds of launch.
-        if cached(key) != nil {
+        if cached(key, serve: serve) != nil {
             Logger.debug(.offers, "Prefetch skipped — fresh offers already cached")
             return nil
         }
-        if inFlightTask(key) != nil {
+        if inFlightTask(key, serve: serve) != nil {
             Logger.debug(.offers, "Prefetch skipped — one is already in flight for this identity")
             return nil
         }
 
-        for (other, inFlight) in prefetchTasks where !other.sameIdentity(as: key) {
+        for (other, inFlight) in prefetchTasks where !other.key.sameIdentity(as: key) {
             inFlight.task.cancel()
             prefetchTasks[other] = nil
         }
@@ -214,7 +252,7 @@ internal actor OffersCache {
                 #if DEBUG
                 await afterSearch?()
                 #endif
-                guard await self?.land(response, key: key, token: token) == true else {
+                guard await self?.land(response, key: key, serve: serve, token: token) == true else {
                     Logger.debug(.offers, "Prefetch dropped for user: \(userId), the cache moved on while it ran")
                     return nil
                 }
@@ -234,15 +272,15 @@ internal actor OffersCache {
             let landed = await run()
             // Leave the map before handing the result out, so a retry right
             // behind a failed run is never skipped as already in flight.
-            await self?.finished(key, token: token)
+            await self?.finished(EntryKey(key: key, serve: serve), token: token)
             return landed
         }
-        prefetchTasks[key] = InFlight(token: token, task: task)
+        prefetchTasks[EntryKey(key: key, serve: serve)] = InFlight(token: token, task: task, serve: serve)
         return task
     }
 
     /// Drops a finished prefetch, unless a newer run for the key replaced it.
-    private func finished(_ key: CacheKey, token: UUID) {
+    private func finished(_ key: EntryKey, token: UUID) {
         guard prefetchTasks[key]?.token == token else { return }
         prefetchTasks[key] = nil
     }
@@ -250,9 +288,11 @@ internal actor OffersCache {
     /// Drops one set and its in-flight prefetch; every other set stays.
     func remove(userId: String, variantId: String?, attributes: UserAttributes?, useCase: UseCase?, placementId: String?) {
         let key = CacheKey(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: placementId)
-        prefetchTasks[key]?.task.cancel()
-        prefetchTasks[key] = nil
-        entries[key] = nil
+        for (entryKey, inFlight) in prefetchTasks where entryKey.key == key {
+            inFlight.task.cancel()
+            prefetchTasks[entryKey] = nil
+        }
+        entries = entries.filter { $0.key.key != key }
         generations[key, default: 0] += 1
     }
 
@@ -269,7 +309,13 @@ internal actor OffersCache {
 
     // MARK: - Private
 
-    private func isExpired(_ entry: CacheEntry) -> Bool { ageMs(entry) > Int(Self.cacheTTL * 1000) }
+    /// Switch off (R28): the 5-minute cache, as main. Switch on: cut to the `/config` handle TTL (D7).
+    static var liveTTL: TimeInterval {
+        let switches = ServeSwitches.current
+        return switches.earliestPoint ? min(cacheTTL, switches.handleTtlSeconds) : cacheTTL
+    }
+
+    private func isExpired(_ entry: CacheEntry) -> Bool { ageMs(entry) > Int(Self.liveTTL * 1000) }
     private func ageMs(_ entry: CacheEntry) -> Int { max(0, Int(Date().timeIntervalSince(entry.timestamp) * 1000)) }
 
     /// The images to prefetch: only the offer the variant DISPLAYS first, which is not the
@@ -334,8 +380,8 @@ internal struct OffersManager: Sendable {
     ///
     /// `placementId` is the publisher's label for the placement being warmed, if
     /// any: the launch-time warm has none, `placement(_:).prefetch()` does.
-    /// `cachePlacementId` is the label a ruled placement keys the cache on, else nil.
-    func prefetch(userId: String, attributes: UserAttributes?, variantId: String? = nil, placementId: String? = nil, useCase: UseCase? = nil, cachePlacementId: String? = nil) {
+    /// `cachePlacementId` is the label the placement keys the cache on (R5/R6).
+    func prefetch(userId: String, attributes: UserAttributes?, variantId: String? = nil, placementId: String? = nil, useCase: UseCase? = nil, cachePlacementId: String? = nil, context: PlacementContext? = nil, purpose: String = OfferSearchPurpose.prefetch) {
         #if DEBUG
         Self.prefetchAttributesObserverForTesting?(attributes)
         #endif
@@ -347,8 +393,9 @@ internal struct OffersManager: Sendable {
                 variantId: variantId,
                 useCase: useCase,
                 placementId: cachePlacementId,
+                serve: .init(placementLabel: placementId, momentFingerprint: context?.momentFingerprint),
                 search: { uid, attrs, vid in
-                    try await repo.search(userId: uid, attributes: attrs, sdkVersion: Encore.sdkVersion, variantId: vid, placementId: placementId, useCase: useCase)
+                    try await repo.search(userId: uid, attributes: attrs, sdkVersion: Encore.sdkVersion, variantId: vid, placementId: placementId, useCase: useCase, purpose: purpose, context: context)
                 }
             )
         }
@@ -384,7 +431,8 @@ internal struct OffersManager: Sendable {
                 attributes: attributes,
                 sdkVersion: Encore.sdkVersion,
                 variantId: variantId,
-                useCase: useCase
+                useCase: useCase,
+                purpose: OfferSearchPurpose.prefetch
             )
             let urls = await OffersCache.preloadImages(from: response, displayOrder: displayOrder(useCase))
             storage?.save(WarmManifest(urls: urls.map(\.absoluteString)), to: key)
@@ -443,8 +491,7 @@ internal struct OffersManager: Sendable {
     ///   - maxPostbackTimeMs: Optional filter restricting offers to campaigns whose postback
     ///     latency fits within this window. Passed for strict unlock mode.
     ///   - useCase: The surface being filled; part of the cache key.
-    ///   - cachePlacementId: Set only for a placement `/config` lists as ruled, which
-    ///     then gets its own cache entry; nil reuses the shared set, as today.
+    ///   - cachePlacementId: The placement's label; every labelled placement keys its own set (R5/R6).
     ///   - purpose: Sent only when this call reaches the network; see `OffersRepository.search`.
     func fetchOffers(
         userId: String,
@@ -455,8 +502,11 @@ internal struct OffersManager: Sendable {
         useCase: UseCase? = nil,
         cachePlacementId: String? = nil,
         publisherRewardDailyLimit: Int? = nil,
-        purpose: String? = nil
+        purpose: String? = nil,
+        context: PlacementContext? = nil,
+        reusesCache: Bool = true
     ) async throws -> OfferResponse {
+        let serve = OffersCache.ServeMatch(placementLabel: placementId, momentFingerprint: context?.momentFingerprint)
         guard !userId.isEmpty else {
             throw EncoreError.domain("userId cannot be empty")
         }
@@ -464,16 +514,17 @@ internal struct OffersManager: Sendable {
         // Cache/prefetch paths only apply to default (non-strict) fetches, since
         // maxPostbackTimeMs changes the eligible offer set. A prize promise must be
         // the server's current answer, and a cached list never asked for one.
-        if maxPostbackTimeMs == nil, publisherRewardDailyLimit == nil {
-            if let cached = await cache.cached(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: cachePlacementId) {
-                return cached
+        // Embedded rows search on every load and never share a list with the sheet.
+        if reusesCache, maxPostbackTimeMs == nil, publisherRewardDailyLimit == nil {
+            if let cached = await cache.cached(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: cachePlacementId, serve: serve) {
+                return cached.reusingServe()
             }
 
-            if let task = await cache.inFlightTask(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: cachePlacementId) {
+            if let task = await cache.inFlightTask(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: cachePlacementId, serve: serve) {
                 Logger.debug(.offers, "Waiting for in-flight prefetch to complete")
                 if let result = await task.value {
                     Logger.debug(.offers, "Using just-completed prefetch (\(result.offerCount) offers)")
-                    return result
+                    return result.reusingServe()
                 }
             }
         }
@@ -489,12 +540,14 @@ internal struct OffersManager: Sendable {
             maxPostbackTimeMs: maxPostbackTimeMs,
             useCase: useCase,
             publisherRewardDailyLimit: publisherRewardDailyLimit,
-            purpose: purpose
+            purpose: purpose,
+            context: context
         )
-        if maxPostbackTimeMs == nil {
+        // Embedded rows' lists stay out of the cache, so a later sheet never reports under their `surface`.
+        if reusesCache, maxPostbackTimeMs == nil {
             // The list is reusable; the promise is only ever read fresh.
             await cache.store(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: cachePlacementId,
-                              response: response.withPublisherRewardPromise(nil), generation: generation)
+                              serve: serve, response: response.withPublisherRewardPromise(nil), generation: generation)
         }
         Logger.info(.offers, "Received \(response.offerCount) offers")
         return response
@@ -507,9 +560,14 @@ internal struct OffersManager: Sendable {
         Task { await cache.clear() }
     }
 
+    /// Clears cached offers and returns once they are gone.
+    func clearCacheNow() async {
+        await cache.clear()
+    }
+
     /// When the cached set `fetchOffers` would read for these arguments expires, or nil if none is held.
-    func cacheExpiry(userId: String, attributes: UserAttributes?, variantId: String?, useCase: UseCase?, cachePlacementId: String?) async -> Date? {
-        await cache.expiry(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: cachePlacementId)
+    func cacheExpiry(userId: String, attributes: UserAttributes?, variantId: String?, useCase: UseCase?, cachePlacementId: String?, serve: OffersCache.ServeMatch = .init()) async -> Date? {
+        await cache.expiry(userId: userId, variantId: variantId, attributes: attributes, useCase: useCase, placementId: cachePlacementId, serve: serve)
     }
 
     /// Drops the one cached set `fetchOffers` would read for these arguments, so the next

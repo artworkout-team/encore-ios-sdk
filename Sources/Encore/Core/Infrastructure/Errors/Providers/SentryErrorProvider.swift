@@ -7,7 +7,7 @@
 // - Background task support (completes even if app backgrounded)
 // - Fingerprinting (groups errors by type, not dynamic message)
 // - Raw stack traces (captured at report site)
-// - User context (from EntitlementManager)
+// - No end-user id: Sentry cannot delete per user, so none is sent
 //
 
 import Foundation
@@ -22,11 +22,11 @@ internal struct SentryErrorProvider: ErrorProvider {
     // MARK: - Configuration
     
     /// Sentry DSN - public key is NOT sensitive (designed for client-side use)
-    private static let dsn = "https://05746dfa6683b5bb61c7e2443bd631a4@o4510731102519296.ingest.us.sentry.io/4510731104223232"
+    static let dsn = "https://05746dfa6683b5bb61c7e2443bd631a4@o4510731102519296.ingest.us.sentry.io/4510731104223232"
     
     // MARK: - Properties
     
-    private let storeURL: URL
+    private let storeURL: URL?
     private let publicKey: String
     private let session: URLSession
     
@@ -83,9 +83,11 @@ internal struct SentryErrorProvider: ErrorProvider {
         self.environment = environment
         self.transport = transport
 
-        let parsed = Self.parseDSN(Self.dsn)!
-        self.storeURL = parsed.storeURL
-        self.publicKey = parsed.publicKey
+        // A DSN that fails to parse turns error reporting off instead of trapping.
+        let parsed = Self.parseDSN(Self.dsn)
+        if parsed == nil { Logger.debug("SentryErrorProvider: DSN did not parse; error reporting is off") }
+        self.storeURL = parsed?.storeURL
+        self.publicKey = parsed?.publicKey ?? ""
         
         // Ephemeral session - avoids caching error payloads
         let config = URLSessionConfiguration.ephemeral
@@ -114,32 +116,50 @@ internal struct SentryErrorProvider: ErrorProvider {
         context: ErrorContext,
         location: String?,
         sdkVersion: String,
-        userId: String?
+        userId: String?,
+        details: ErrorReportDetails?
     ) {
-        // Capture stack trace immediately (snapshot of call site)
-        let stackTrace = Thread.callStackSymbols
-        
-        var payload = buildPayload(
+        let payload = buildReportPayload(
             error: error,
             underlying: underlying,
             context: context,
             location: location,
             sdkVersion: sdkVersion,
-            stackTrace: stackTrace
+            stackTrace: Thread.callStackSymbols,
+            userId: userId,
+            details: details
         )
-        
-        // Add user context if available (passed from ErrorsClient, no fetch needed)
-        if let userId = userId {
-            payload["user"] = ["id": userId]
-        }
-        
+
         Task.detached(priority: .utility) { [self, payload] in
             await sendToSentry(payload: payload)
         }
     }
     
     // MARK: - Payload Construction
-    
+
+    /// The payload `report` sends. `userId` is accepted and never attached: Sentry has no per-user
+    /// delete, so an end user's id must not reach it.
+    internal func buildReportPayload(
+        error: EncoreError,
+        underlying: Error?,
+        context: ErrorContext,
+        location: String?,
+        sdkVersion: String,
+        stackTrace: [String],
+        userId _: String?,
+        details: ErrorReportDetails? = nil
+    ) -> [String: Any] {
+        buildPayload(
+            error: error,
+            underlying: underlying,
+            context: context,
+            location: location,
+            sdkVersion: sdkVersion,
+            stackTrace: stackTrace,
+            details: details
+        )
+    }
+
     /// `internal` rather than `private` so `SentryPayloadTests` can pin the
     /// wire shape. Nothing else calls it.
     internal func buildPayload(
@@ -148,8 +168,12 @@ internal struct SentryErrorProvider: ErrorProvider {
         context: ErrorContext,
         location: String?,
         sdkVersion: String,
-        stackTrace: [String]
+        stackTrace: [String],
+        details: ErrorReportDetails? = nil
     ) -> [String: Any] {
+        let errorType = details?.errorType ?? error.typeIdentifier
+        let message = details?.message ?? error.errorDescription ?? "Unknown error"
+        let wrapperTags = Self.wrapperTags(details?.metadata ?? [:])
         let eventId = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let timestamp = ISO8601DateFormatter().string(from: Date())
         
@@ -161,20 +185,20 @@ internal struct SentryErrorProvider: ErrorProvider {
             "level": sentryLevel(for: error),
             "logger": "encore-swift-sdk",
             "message": [
-                "formatted": error.errorDescription ?? "Unknown error"
+                "formatted": message
             ],
             
             // Fingerprinting: Group by error type + location, not dynamic message
             // This prevents issue explosion from messages like "User 123 failed" vs "User 456 failed"
-            "fingerprint": [error.typeIdentifier, context.rawValue],
+            "fingerprint": [errorType, context.rawValue],
             
             "tags": [
-                "error_type": error.typeIdentifier,
+                "error_type": errorType,
                 "context": context.rawValue,
                 "sdk_version": sdkVersion,
                 "sdk_platform": sdkPlatform,
                 "report_transport": transport
-            ],
+            ].merging(wrapperTags) { own, _ in own },
             
             "contexts": [
                 "device": [
@@ -197,10 +221,10 @@ internal struct SentryErrorProvider: ErrorProvider {
             ],
             
             // Extra data: raw stack trace + location
-            "extra": [
+            "extra": ((details?.metadata ?? [:]).filter { wrapperTags[$0.key] == nil } as [String: Any]).merging([
                 "raw_stacktrace": stackTrace,
                 "location": location ?? "unknown"
-            ]
+            ] as [String: Any]) { _, own in own }
         ]
         
         // Always attach an exception interface.
@@ -226,8 +250,8 @@ internal struct SentryErrorProvider: ErrorProvider {
         } else {
             payload["exception"] = [
                 "values": [[
-                    "type": error.typeIdentifier,
-                    "value": error.errorDescription ?? "Unknown error",
+                    "type": errorType,
+                    "value": message,
                     "module": "EncoreSDK"
                 ]]
             ]
@@ -236,6 +260,15 @@ internal struct SentryErrorProvider: ErrorProvider {
         return payload
     }
     
+    /// `wrapper_name` and `wrapper_version` as tags, as the backend's Sentry provider sends them, when Sentry
+    /// accepts the value as a tag. Any other value stays in `extra`.
+    static func wrapperTags(_ metadata: [String: String]) -> [String: String] {
+        metadata.filter { key, value in
+            ["wrapper_name", "wrapper_version"].contains(key) && !value.isEmpty && value.utf16.count <= 200
+                && !value.contains(where: \.isNewline)
+        }
+    }
+
     private func sentryLevel(for error: EncoreError) -> String {
         switch error {
         case .integration:
@@ -253,6 +286,7 @@ internal struct SentryErrorProvider: ErrorProvider {
             return
         }
         
+        guard let storeURL else { return }
         var request = URLRequest(url: storeURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -325,7 +359,7 @@ internal struct SentryErrorProvider: ErrorProvider {
     
     // MARK: - DSN Parsing
     
-    private static func parseDSN(_ dsn: String) -> (storeURL: URL, publicKey: String)? {
+    static func parseDSN(_ dsn: String) -> (storeURL: URL, publicKey: String)? {
         // DSN format: https://{PUBLIC_KEY}@{HOST}/{PROJECT_ID}
         guard let url = URL(string: dsn),
               let host = url.host,

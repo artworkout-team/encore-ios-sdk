@@ -18,9 +18,20 @@ Tests/EncoreTests/Fixtures/validation_test.json
 Encore.xcframework
 Encore.xcframework.zip
 Encore.dSYMs.zip
+Encore.xcframework-slim.zip
+Encore.xcframework-slim.zip.sha256
 Package.swift.bak
 EncoreKit.podspec
 # Each developer's own machine addresses for the demo (see Local.private.example.xcconfig).
 EncoreSwiftUIDemo/Configurations/Local.private.xcconfig
+# The production key for the demo build (see Production.private.example.xcconfig).
+EncoreSwiftUIDemo/Configurations/Production.private.xcconfig
 .claude/
 .local-review/
+
+# The shared scene fixtures are fetched from the backend's fixture home (make fetch-scene-fixtures, pinned by
+# scene-fixtures.lock). Only the SDK-only demo offers stay in the repo.
+/Tests/EncoreTests/Fixtures/Scene/*
+!/Tests/EncoreTests/Fixtures/Scene/offers.json
+/EncoreSwiftUIDemo/EncoreSwiftUIDemo/DevFixtures.bundle/*
+!/EncoreSwiftUIDemo/EncoreSwiftUIDemo/DevFixtures.bundle/offers.json

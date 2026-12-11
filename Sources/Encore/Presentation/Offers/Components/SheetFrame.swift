@@ -60,8 +60,12 @@ struct SheetFrame: Equatable {
 
     /// The frame for a presentation: a sheet becomes a column only in compact height, where it adapts to a cover,
     /// so an iPad form sheet keeps its layout.
+    ///
+    /// iOS 17 keeps the full-width sheet: its carousel scrolls through `ScrollViewReader`, whose centre anchor puts
+    /// the card at the column's leading edge, on opening and on every tap.
     static func make(window: CGSize, isFullScreen: Bool, compactHeight: Bool) -> SheetFrame {
-        isFullScreen || compactHeight ? make(window: window) : .portrait
+        guard #available(iOS 18.0, *) else { return .portrait }
+        return isFullScreen || compactHeight ? make(window: window) : .portrait
     }
 
     /// The frame drawn at a floating column's own height, so a large inset shrinks the content instead of clipping it.

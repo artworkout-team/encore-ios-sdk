@@ -252,7 +252,7 @@ final class OfferRowsModel: ObservableObject {
         sendToggle(true, source: .seeAll)
     }
 
-    private var isStale: Bool { staleAt.map { now() >= $0 } ?? false }
+    private var isStale: Bool { staleAt.map { !(now() < $0) } ?? false }
 
     private func present(source: OfferRowsToggledEvent.Source) {
         // A prefetched set's render time starts here, not when it landed while closed.

@@ -67,7 +67,7 @@ final class SDUIDevFlowAutoplay: NSObject {
         }
         if preludeIndex < prelude.count {
             if let until = waitUntil {
-                guard Date() >= until else { return }
+                guard !(Date() < until) else { return }
                 waitUntil = nil
                 preludeIndex += 1
                 return

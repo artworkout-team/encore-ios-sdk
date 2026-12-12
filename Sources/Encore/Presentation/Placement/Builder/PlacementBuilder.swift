@@ -381,7 +381,9 @@ internal struct PlacementBuilder: PlacementBuilderProtocol {
         guard selectedUseCase != .reduceChurn, Encore.shared.isEnabled else { return false }
         let asked = checkedFor()
         // "" sanitizes to no label, so a generated id stays off the wire, as in show().
-        guard case .offers = await sheet.eligibility(selectedUseCase, label ?? "") else { return false }
+        // The builder's moment rides the check, so with earliestPoint on the show reuses this serve
+        // instead of missing its moment-keyed entry and searching again.
+        guard case .offers = await sheet.eligibility(selectedUseCase, label ?? "", context: serveContext) else { return false }
         // A one-shot check has no host to drop a late answer: a user, language or attributes change
         // while it ran makes it the old state's, as on Android.
         return asked != nil && checkedFor() == asked
